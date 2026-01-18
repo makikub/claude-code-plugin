@@ -1,0 +1,11 @@
+{
+  "name": "permissions-audit",
+  "version": "1.0.0",
+  "description": "Audit and organize Claude Code permissions settings",
+  "author": {
+    "name": "Masaki Kubota"
+  },
+  "repository": "https://github.com/makikub/permissions-audit",
+  "license": "MIT",
+  "keywords": ["permissions", "settings", "audit", "configuration"]
+}
