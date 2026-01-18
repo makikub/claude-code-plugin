@@ -5,7 +5,7 @@
   "author": {
     "name": "Masaki Kubota"
   },
-  "repository": "https://github.com/makikub/permissions-audit",
+  "repository": "https://github.com/makikub/claude-code-plugin",
   "license": "MIT",
   "keywords": ["permissions", "settings", "audit", "configuration"]
 }
