@@ -1,0 +1,20 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "makikub-plugins",
+  "description": "Personal Claude Code plugins by Masaki Kubota",
+  "owner": {
+    "name": "Masaki Kubota"
+  },
+  "plugins": [
+    {
+      "name": "permissions-audit",
+      "description": "Audit and organize Claude Code permissions settings",
+      "version": "1.0.0",
+      "author": {
+        "name": "Masaki Kubota"
+      },
+      "source": "./permissions-audit",
+      "category": "productivity"
+    }
+  ]
+}
