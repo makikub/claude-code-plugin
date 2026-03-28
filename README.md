@@ -7,6 +7,7 @@ A collection of plugins for Claude Code.
 | Plugin | Description |
 |--------|-------------|
 | [permissions-audit](./permissions-audit/) | Audit and organize Claude Code permissions settings |
+| [local-usage-dashboard](./local-usage-dashboard/) | Track and visualize Claude Code usage patterns with a local web dashboard |
 
 ## Installation
 

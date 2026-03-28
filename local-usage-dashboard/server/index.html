@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Claude Code Usage Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+:root {
+  --bg: #f8f9fa;
+  --bg-card: #ffffff;
+  --text: #1a1a2e;
+  --text-muted: #6c757d;
+  --border: #dee2e6;
+  --accent: #6366f1;
+  --accent-light: #818cf8;
+  --accent-bg: #eef2ff;
+  --success: #10b981;
+  --warning: #f59e0b;
+  --shadow: 0 1px 3px rgba(0,0,0,0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f172a;
+    --bg-card: #1e293b;
+    --text: #e2e8f0;
+    --text-muted: #94a3b8;
+    --border: #334155;
+    --accent: #818cf8;
+    --accent-light: #a5b4fc;
+    --accent-bg: #1e1b4b;
+    --shadow: 0 1px 3px rgba(0,0,0,0.3);
+  }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+.header {
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.header h1 {
+  font-size: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.controls label { font-size: 13px; color: var(--text-muted); }
+.controls input[type="date"] {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+.controls button {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 5px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.controls button:hover { background: var(--accent-light); }
+.controls button.outline {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+.controls button.outline.active {
+  background: var(--accent-bg);
+}
+.tabs {
+  display: flex;
+  gap: 0;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  padding: 0 24px;
+}
+.tab {
+  padding: 10px 20px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  transition: all 0.15s;
+}
+.tab:hover { color: var(--text); }
+.tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.container { padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
+.tab-content { display: none; }
+.tab-content.active { display: block; }
+
+/* Summary */
+.stats-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.stat-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+.stat-card .label { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
+.stat-card .value { font-size: 28px; font-weight: 700; color: var(--accent); margin-top: 4px; }
+.stat-card .sub { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+.charts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+@media (max-width: 900px) { .charts-grid { grid-template-columns: 1fr; } }
+.chart-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+.chart-card h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+.chart-card canvas { width: 100% !important; max-height: 300px; }
+
+/* Events table */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+th { background: var(--accent-bg); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); }
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: var(--accent-bg); }
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.badge-tool { background: #dbeafe; color: #1d4ed8; }
+.badge-agent { background: #fce7f3; color: #be185d; }
+.badge-session { background: #d1fae5; color: #065f46; }
+.badge-stop { background: #fef3c7; color: #92400e; }
+@media (prefers-color-scheme: dark) {
+  .badge-tool { background: #1e3a5f; color: #93c5fd; }
+  .badge-agent { background: #4a1942; color: #f9a8d4; }
+  .badge-session { background: #064e3b; color: #6ee7b7; }
+  .badge-stop { background: #451a03; color: #fcd34d; }
+}
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.pagination button { font-size: 13px; }
+.mono { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px; }
+.truncate { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty-state {
+  text-align: center;
+  padding: 60px 20px;
+  color: var(--text-muted);
+}
+.empty-state h2 { font-size: 20px; margin-bottom: 8px; color: var(--text); }
+.session-tools { display: flex; flex-wrap: wrap; gap: 4px; }
+.session-tools .mini-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Claude Code Usage Dashboard</h1>
+  <div class="controls">
+    <label>From</label>
+    <input type="date" id="dateFrom">
+    <label>To</label>
+    <input type="date" id="dateTo">
+    <button onclick="applyFilter()">Apply</button>
+    <button class="outline" onclick="clearFilter()">Clear</button>
+    <button class="outline" id="autoRefreshBtn" onclick="toggleAutoRefresh()">Auto-refresh: OFF</button>
+  </div>
+</div>
+
+<div class="tabs">
+  <div class="tab active" data-tab="summary">Summary</div>
+  <div class="tab" data-tab="events">Events</div>
+  <div class="tab" data-tab="sessions">Sessions</div>
+</div>
+
+<div class="container">
+  <!-- Summary Tab -->
+  <div class="tab-content active" id="tab-summary">
+    <div class="stats-row" id="statsRow"></div>
+    <div class="charts-grid">
+      <div class="chart-card">
+        <h3>Tool Usage (Top 15)</h3>
+        <canvas id="toolChart"></canvas>
+      </div>
+      <div class="chart-card">
+        <h3>Event Types</h3>
+        <canvas id="eventTypeChart"></canvas>
+      </div>
+    </div>
+    <div class="charts-grid">
+      <div class="chart-card">
+        <h3>Daily Activity</h3>
+        <canvas id="timelineChart"></canvas>
+      </div>
+      <div class="chart-card">
+        <h3>Activity by Hour</h3>
+        <canvas id="hourlyChart"></canvas>
+      </div>
+    </div>
+    <div class="charts-grid" id="agentChartRow" style="display:none;">
+      <div class="chart-card">
+        <h3>Subagent Types</h3>
+        <canvas id="agentChart"></canvas>
+      </div>
+      <div class="chart-card"></div>
+    </div>
+  </div>
+
+  <!-- Events Tab -->
+  <div class="tab-content" id="tab-events">
+    <div id="eventsContent"></div>
+  </div>
+
+  <!-- Sessions Tab -->
+  <div class="tab-content" id="tab-sessions">
+    <div id="sessionsContent"></div>
+  </div>
+</div>
+
+<script>
+const COLORS = [
+  '#6366f1','#ec4899','#10b981','#f59e0b','#3b82f6',
+  '#8b5cf6','#ef4444','#14b8a6','#f97316','#06b6d4',
+  '#84cc16','#e11d48','#0ea5e9','#a855f7','#22c55e'
+];
+
+let charts = {};
+let autoRefreshInterval = null;
+let eventsPage = 0;
+const EVENTS_PER_PAGE = 100;
+
+// Tab switching
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+    if (tab.dataset.tab === 'events') loadEvents();
+    if (tab.dataset.tab === 'sessions') loadSessions();
+  });
+});
+
+function getDateParams() {
+  const from = document.getElementById('dateFrom').value;
+  const to = document.getElementById('dateTo').value;
+  const params = new URLSearchParams();
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  return params.toString();
+}
+
+function applyFilter() {
+  loadSummary();
+  const activeTab = document.querySelector('.tab.active').dataset.tab;
+  if (activeTab === 'events') loadEvents();
+  if (activeTab === 'sessions') loadSessions();
+}
+
+function clearFilter() {
+  document.getElementById('dateFrom').value = '';
+  document.getElementById('dateTo').value = '';
+  applyFilter();
+}
+
+function toggleAutoRefresh() {
+  const btn = document.getElementById('autoRefreshBtn');
+  if (autoRefreshInterval) {
+    clearInterval(autoRefreshInterval);
+    autoRefreshInterval = null;
+    btn.textContent = 'Auto-refresh: OFF';
+    btn.classList.remove('active');
+  } else {
+    autoRefreshInterval = setInterval(() => applyFilter(), 30000);
+    btn.textContent = 'Auto-refresh: ON';
+    btn.classList.add('active');
+  }
+}
+
+function destroyChart(id) {
+  if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+}
+
+function eventBadgeClass(event) {
+  if (event.includes('Tool')) return 'badge-tool';
+  if (event.includes('agent') || event.includes('Agent')) return 'badge-agent';
+  if (event.includes('Session')) return 'badge-session';
+  return 'badge-stop';
+}
+
+// Summary
+async function loadSummary() {
+  const q = getDateParams();
+  const res = await fetch('/api/summary' + (q ? '?' + q : ''));
+  const data = await res.json();
+
+  // Stat cards
+  document.getElementById('statsRow').innerHTML = `
+    <div class="stat-card">
+      <div class="label">Total Events</div>
+      <div class="value">${data.total_events.toLocaleString()}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Sessions</div>
+      <div class="value">${data.total_sessions.toLocaleString()}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Top Tool</div>
+      <div class="value" style="font-size:20px;">${data.top_tool}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Active Days</div>
+      <div class="value">${data.active_days}</div>
+    </div>
+  `;
+
+  // Tool chart
+  const toolLabels = Object.keys(data.tool_counts).slice(0, 15);
+  const toolValues = toolLabels.map(k => data.tool_counts[k]);
+  destroyChart('tool');
+  charts.tool = new Chart(document.getElementById('toolChart'), {
+    type: 'bar',
+    data: {
+      labels: toolLabels,
+      datasets: [{
+        data: toolValues,
+        backgroundColor: COLORS.slice(0, toolLabels.length),
+        borderRadius: 4,
+      }]
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: getComputedStyle(document.body).getPropertyValue('--text-muted') } },
+        y: { grid: { display: false }, ticks: { color: getComputedStyle(document.body).getPropertyValue('--text'), font: { size: 12 } } }
+      }
+    }
+  });
+
+  // Event type chart
+  const etLabels = Object.keys(data.event_type_counts);
+  const etValues = etLabels.map(k => data.event_type_counts[k]);
+  destroyChart('eventType');
+  charts.eventType = new Chart(document.getElementById('eventTypeChart'), {
+    type: 'doughnut',
+    data: {
+      labels: etLabels,
+      datasets: [{
+        data: etValues,
+        backgroundColor: COLORS.slice(0, etLabels.length),
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { position: 'right', labels: { font: { size: 12 }, color: getComputedStyle(document.body).getPropertyValue('--text') } } }
+    }
+  });
+
+  // Timeline chart
+  const tlLabels = data.timeline.map(d => d.date);
+  const tlValues = data.timeline.map(d => d.count);
+  destroyChart('timeline');
+  charts.timeline = new Chart(document.getElementById('timelineChart'), {
+    type: 'line',
+    data: {
+      labels: tlLabels,
+      datasets: [{
+        data: tlValues,
+        borderColor: '#6366f1',
+        backgroundColor: 'rgba(99,102,241,0.1)',
+        fill: true,
+        tension: 0.3,
+        pointRadius: 3,
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: getComputedStyle(document.body).getPropertyValue('--text-muted'), maxRotation: 45 } },
+        y: { beginAtZero: true, grid: { color: getComputedStyle(document.body).getPropertyValue('--border') }, ticks: { color: getComputedStyle(document.body).getPropertyValue('--text-muted') } }
+      }
+    }
+  });
+
+  // Hourly chart
+  const hLabels = data.hourly.map(d => d.hour + ':00');
+  const hValues = data.hourly.map(d => d.count);
+  destroyChart('hourly');
+  charts.hourly = new Chart(document.getElementById('hourlyChart'), {
+    type: 'bar',
+    data: {
+      labels: hLabels,
+      datasets: [{
+        data: hValues,
+        backgroundColor: hValues.map((v, i) => {
+          const max = Math.max(...hValues, 1);
+          const alpha = 0.2 + 0.8 * (v / max);
+          return `rgba(99,102,241,${alpha})`;
+        }),
+        borderRadius: 3,
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: getComputedStyle(document.body).getPropertyValue('--text-muted'), font: { size: 10 } } },
+        y: { beginAtZero: true, grid: { color: getComputedStyle(document.body).getPropertyValue('--border') }, ticks: { color: getComputedStyle(document.body).getPropertyValue('--text-muted') } }
+      }
+    }
+  });
+
+  // Agent chart
+  const agentLabels = Object.keys(data.agent_counts);
+  if (agentLabels.length > 0) {
+    document.getElementById('agentChartRow').style.display = 'grid';
+    const agentValues = agentLabels.map(k => data.agent_counts[k]);
+    destroyChart('agent');
+    charts.agent = new Chart(document.getElementById('agentChart'), {
+      type: 'doughnut',
+      data: {
+        labels: agentLabels,
+        datasets: [{ data: agentValues, backgroundColor: COLORS.slice(0, agentLabels.length) }]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { position: 'right', labels: { font: { size: 12 }, color: getComputedStyle(document.body).getPropertyValue('--text') } } }
+      }
+    });
+  } else {
+    document.getElementById('agentChartRow').style.display = 'none';
+  }
+}
+
+// Events
+async function loadEvents() {
+  const q = getDateParams();
+  const params = new URLSearchParams(q);
+  params.set('limit', EVENTS_PER_PAGE);
+  params.set('offset', eventsPage * EVENTS_PER_PAGE);
+  const res = await fetch('/api/events?' + params.toString());
+  const data = await res.json();
+
+  if (data.total === 0) {
+    document.getElementById('eventsContent').innerHTML = '<div class="empty-state"><h2>No events yet</h2><p>Events will appear here as you use Claude Code.</p></div>';
+    return;
+  }
+
+  const totalPages = Math.ceil(data.total / EVENTS_PER_PAGE);
+  let html = '<table><thead><tr><th>Timestamp</th><th>Event</th><th>Tool</th><th>Details</th><th>Session</th></tr></thead><tbody>';
+  for (const ev of data.events) {
+    const ts = ev.timestamp ? new Date(ev.timestamp).toLocaleString() : '-';
+    const badge = `<span class="badge ${eventBadgeClass(ev.event || '')}">${ev.event || '-'}</span>`;
+    const tool = ev.tool_name || (ev.agent_type ? `agent:${ev.agent_type}` : '-');
+    let details = '-';
+    if (ev.tool_input) {
+      const inp = typeof ev.tool_input === 'string' ? ev.tool_input : JSON.stringify(ev.tool_input);
+      details = `<span class="mono truncate" title="${inp.replace(/"/g, '&quot;')}">${inp.length > 80 ? inp.slice(0, 80) + '...' : inp}</span>`;
+    }
+    const sid = ev.session_id ? ev.session_id.slice(0, 8) : '-';
+    html += `<tr><td class="mono">${ts}</td><td>${badge}</td><td>${tool}</td><td>${details}</td><td class="mono">${sid}</td></tr>`;
+  }
+  html += '</tbody></table>';
+  html += `<div class="pagination">
+    <button class="outline" onclick="prevEventsPage()" ${eventsPage === 0 ? 'disabled' : ''}>Prev</button>
+    <span>Page ${eventsPage + 1} / ${totalPages} (${data.total} events)</span>
+    <button class="outline" onclick="nextEventsPage()" ${eventsPage + 1 >= totalPages ? 'disabled' : ''}>Next</button>
+  </div>`;
+  document.getElementById('eventsContent').innerHTML = html;
+}
+
+function prevEventsPage() { if (eventsPage > 0) { eventsPage--; loadEvents(); } }
+function nextEventsPage() { eventsPage++; loadEvents(); }
+
+// Sessions
+async function loadSessions() {
+  const q = getDateParams();
+  const res = await fetch('/api/sessions' + (q ? '?' + q : ''));
+  const data = await res.json();
+
+  if (data.sessions.length === 0) {
+    document.getElementById('sessionsContent').innerHTML = '<div class="empty-state"><h2>No sessions yet</h2><p>Sessions will appear here as you use Claude Code.</p></div>';
+    return;
+  }
+
+  let html = '<table><thead><tr><th>Session ID</th><th>Start</th><th>End</th><th>Events</th><th>Top Tools</th></tr></thead><tbody>';
+  for (const s of data.sessions) {
+    const start = s.start ? new Date(s.start).toLocaleString() : '-';
+    const end = s.end ? new Date(s.end).toLocaleString() : '-';
+    const tools = Object.entries(s.tool_counts || {}).slice(0, 5).map(([k, v]) => `<span class="mini-badge">${k}: ${v}</span>`).join(' ');
+    html += `<tr>
+      <td class="mono">${(s.session_id || '-').slice(0, 12)}</td>
+      <td class="mono">${start}</td>
+      <td class="mono">${end}</td>
+      <td>${s.event_count}</td>
+      <td><div class="session-tools">${tools}</div></td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  document.getElementById('sessionsContent').innerHTML = html;
+}
+
+// Initial load
+loadSummary();
+</script>
+</body>
+</html>

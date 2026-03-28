@@ -1,0 +1,11 @@
+{
+  "name": "local-usage-dashboard",
+  "version": "1.0.0",
+  "description": "Track and visualize Claude Code usage patterns with a local web dashboard",
+  "author": {
+    "name": "Masaki Kubota"
+  },
+  "repository": "https://github.com/makikub/claude-code-plugin",
+  "license": "MIT",
+  "keywords": ["usage", "dashboard", "analytics", "hooks", "monitoring"]
+}

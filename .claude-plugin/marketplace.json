@@ -15,6 +15,16 @@
       },
       "source": "./permissions-audit",
       "category": "productivity"
+    },
+    {
+      "name": "local-usage-dashboard",
+      "description": "Track and visualize Claude Code usage patterns with a local web dashboard",
+      "version": "1.0.0",
+      "author": {
+        "name": "Masaki Kubota"
+      },
+      "source": "./local-usage-dashboard",
+      "category": "productivity"
     }
   ]
 }
