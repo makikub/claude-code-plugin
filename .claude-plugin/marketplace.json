@@ -15,6 +15,36 @@
       },
       "source": "./permissions-audit",
       "category": "productivity"
+    },
+    {
+      "name": "dev-flow",
+      "description": "PR・git 運用（コミット、PR 作成、スタック PR、PR 見守り、push 時レビュー）",
+      "version": "0.1.0",
+      "author": {
+        "name": "Masaki Kubota"
+      },
+      "source": "./dev-flow",
+      "category": "development"
+    },
+    {
+      "name": "doc-tools",
+      "description": "文章・資料づくり（日本語校正、ダークレポート、HTML メモ公開、事例公開、デモ素材、UI リサーチ、理解度チェック、登壇スライド）",
+      "version": "0.1.0",
+      "author": {
+        "name": "Masaki Kubota"
+      },
+      "source": "./doc-tools",
+      "category": "productivity"
+    },
+    {
+      "name": "harness-kit",
+      "description": "Claude Code ハーネス運用（モデル別の注意点、スキル改善、詰め質問）",
+      "version": "0.1.0",
+      "author": {
+        "name": "Masaki Kubota"
+      },
+      "source": "./harness-kit",
+      "category": "productivity"
     }
   ]
 }

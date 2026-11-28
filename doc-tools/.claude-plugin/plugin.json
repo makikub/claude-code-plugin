@@ -1,0 +1,16 @@
+{
+  "name": "doc-tools",
+  "version": "0.1.0",
+  "description": "文章・資料づくり（日本語校正、ダークレポート、HTML メモ公開、事例公開、デモ素材、UI リサーチ、理解度チェック、登壇スライド）",
+  "author": {
+    "name": "Masaki Kubota"
+  },
+  "repository": "https://github.com/makikub/claude-code-plugin",
+  "license": "MIT",
+  "keywords": [
+    "writing",
+    "japanese",
+    "html",
+    "artifact"
+  ]
+}
