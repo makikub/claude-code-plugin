@@ -1,0 +1,18 @@
+#!/bin/bash
+# devin-as <profile> [devin の引数...]
+#
+# 指定したプロファイルのログイン（XDG_DATA_HOME）で devin を動かす。
+# 初回のログイン:  devin-as work auth login
+# 状態の確認:      devin-as work auth status
+# 非対話実行:      devin-as side -p "..." --config ~/.config/devin/profiles/side/config.json
+set -uo pipefail
+NAME=${1:?usage: devin-as <profile> [devin args...]}
+shift
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/devin-profile.sh"
+DEVIN_PROFILE=$NAME devin_profile_apply "$PWD"
+rc=$?
+[ "$rc" -eq 0 ] || { echo "devin-as: $(devin_profile_error "$rc")" >&2; exit 2; }
+DEVIN=$(command -v devin 2>/dev/null || true)
+[ -n "$DEVIN" ] || DEVIN="$HOME/.local/bin/devin"
+[ -x "$DEVIN" ] || { echo "devin-as: devin コマンドが見つからない" >&2; exit 127; }
+exec "$DEVIN" "$@"

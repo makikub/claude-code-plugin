@@ -1,0 +1,53 @@
+#!/bin/bash
+# devin-readonly <prompt-file> [devin の追加引数...]
+#
+# Devin CLI を読み取り専用のレビュー用構成で非対話実行する。応答は stdout に出る。
+# PR 自動レビュー（devin-pr-review-run.sh）と review-learn の第三者レビューが使う。
+#
+# 構成（実測: devin 3000.11.228）:
+#   - --sandbox + permissions.deny Write(**): exec が自動承認される一方、書き込みは
+#     ワークスペース内外とも Seatbelt で拒否される。git diff / git log / rg を Devin 自身が使える
+#     （sandbox 無しの auto モードでは rg などが確認待ちで拒否され、レビューが空回りする）
+#   - read_config_from で Claude Code / Windsurf の取り込みを止める。~/.claude/CLAUDE.md（Claude 用の
+#     運用則）、~/.claude/skills、~/.claude.json の MCP が毎ステップの prompt に載るのを避ける。
+#     副作用で対象リポの CLAUDE.md も読まれなくなるため、必要な呼び出し側は prompt に埋め込む
+#   - org_id やモデルはユーザー設定をそのまま引き継ぐ。複数アカウントを使い分けるときは lib/devin-profile.sh の
+#     プロファイル（~/.config/devin/profiles/<name>/config.json と認証）を、カレントディレクトリのリポジトリから選ぶ
+#
+# 環境変数 DEVIN_READONLY_CONFIG_OUT を指定すると、生成した設定ファイルをそこに残す（デバッグ用）。
+
+set -uo pipefail
+
+PROMPT_FILE=${1:?usage: devin-readonly <prompt-file> [devin args...]}
+shift
+
+DEVIN=$(command -v devin 2>/dev/null || true)
+[ -n "$DEVIN" ] || DEVIN="$HOME/.local/bin/devin"
+[ -x "$DEVIN" ] || { echo "devin-readonly: devin コマンドが見つからない" >&2; exit 127; }
+
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/devin-profile.sh"
+devin_profile_apply "$PWD"
+rc=$?
+[ "$rc" -eq 0 ] || { echo "devin-readonly: $(devin_profile_error "$rc")" >&2; exit 3; }
+USER_CONFIG=$DEVIN_PROFILE_CONFIG
+CONFIG=${DEVIN_READONLY_CONFIG_OUT:-$(mktemp -t devin-readonly.XXXXXX)}
+[ -n "${DEVIN_READONLY_CONFIG_OUT:-}" ] || trap 'rm -f "$CONFIG"' EXIT
+
+# 設定ファイルには org_id が入るため、他ユーザーから読めない権限で作る
+( umask 077
+  { [ -f "$USER_CONFIG" ] && cat "$USER_CONFIG" || echo '{}'; } | jq '
+    . * {
+      read_config_from: {claude: false, windsurf: false},
+      permissions: {deny: ((.permissions.deny // []) + ["Write(**)", "Edit(**)"] | unique)}
+    }' > "$CONFIG"
+) || { echo "devin-readonly: 設定ファイルの生成に失敗" >&2; exit 1; }
+
+ARGS=(-p --prompt-file "$PROMPT_FILE" --config "$CONFIG" --sandbox
+  --permission-mode auto --respect-workspace-trust false "$@")
+
+# 設定を残す呼び出し（バックグラウンド実行で PID を kill する側）では exec して、
+# シグナルが devin 本体に届くようにする
+if [ -n "${DEVIN_READONLY_CONFIG_OUT:-}" ]; then
+  exec "$DEVIN" "${ARGS[@]}"
+fi
+"$DEVIN" "${ARGS[@]}"

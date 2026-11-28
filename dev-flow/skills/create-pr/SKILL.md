@@ -34,13 +34,13 @@ description: プロジェクトのPRテンプレートに従って、プルリ�
 
 ## 作成後の Devin レビュー
 
-`gh pr create` が成功すると、PostToolUse hook（`~/.claude/bin/devin-pr-review-dispatch.sh`）が Devin CLI の読み取り専用レビューを裏で起動する。このスキルの側で Devin を呼ぶ必要はない。
+`gh pr create` が成功すると、PostToolUse hook（`${CLAUDE_PLUGIN_ROOT}/scripts/devin-pr-review-dispatch.sh`）が Devin CLI の読み取り専用レビューを裏で起動する。このスキルの側で Devin を呼ぶ必要はない。
 
 - 結果は数分後、次のプロンプト送信時に `[push-review]` として届く。結論と High/Medium の指摘を要約し、原文（`~/.claude/push-reviews/<repo>__<日時>__devin-pr<N>/devin.md`）の場所を添えて伝える
 - PR へのコメント投稿は、ユーザーが求めたときだけ行う
 - 判断済み事項を足して再レビューするときは、箇条書きのファイルを作って `--decided` で渡す
   ```sh
-  ~/.claude/bin/devin-pr-review-run.sh "$(git rev-parse --show-toplevel)" "$(git rev-parse HEAD)" <PR URL> <出力先> --decided ./decided.md
+  ${CLAUDE_PLUGIN_ROOT}/scripts/devin-pr-review-run.sh "$(git rev-parse --show-toplevel)" "$(git rev-parse HEAD)" <PR URL> <出力先> --decided ./decided.md
   ```
-- 起動しない条件: 環境変数 `DEVIN_PR_REVIEW=0`、リポジトリに `.claude/no-devin-review` がある、`gh pr create` を `run_in_background` で実行した（出力から PR URL を取れない）
+- 起動しない条件: 環境変数 `DEVIN_PR_REVIEW=0`、Devin のアカウントを使い分けているのにこのリポジトリのプロファイルが決まらない（`/dev-flow:devin-cli` の「アカウントの使い分け」）、リポジトリに `.claude/no-devin-review` がある、`gh pr create` を `run_in_background` で実行した（出力から PR URL を取れない）
 - prompt と diff、Devin が読んだファイルは Cognition のサーバーへ送られる。機密を扱うリポジトリでは `.claude/no-devin-review` を置く
