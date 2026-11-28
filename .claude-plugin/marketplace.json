@@ -28,7 +28,7 @@
     },
     {
       "name": "doc-tools",
-      "description": "文章・資料づくり（日本語校正、ダークレポート、HTML メモ公開、事例公開、デモ素材、UI リサーチ、理解度チェック）",
+      "description": "文章・資料づくり（日本語校正、ダークレポート、HTML メモ公開、事例公開、デモ素材、UI リサーチ、理解度チェック、登壇スライド）",
       "version": "0.1.0",
       "author": {
         "name": "Masaki Kubota"
@@ -38,7 +38,7 @@
     },
     {
       "name": "harness-kit",
-      "description": "Claude Code ハーネス運用（セッション日時、モデル別の注意点、スキル改善、詰め質問）",
+      "description": "Claude Code ハーネス運用（モデル別の注意点、スキル改善、詰め質問）",
       "version": "0.1.0",
       "author": {
         "name": "Masaki Kubota"

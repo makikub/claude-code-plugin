@@ -1,7 +1,7 @@
 {
   "name": "harness-kit",
   "version": "0.1.0",
-  "description": "Claude Code ハーネス運用（セッション日時、モデル別の注意点、スキル改善、詰め質問）",
+  "description": "Claude Code ハーネス運用（モデル別の注意点、スキル改善、詰め質問）",
   "author": {
     "name": "Masaki Kubota"
   },
