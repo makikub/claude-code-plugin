@@ -7,7 +7,7 @@ A collection of plugins for Claude Code.
 | Plugin | Description |
 |--------|-------------|
 | [permissions-audit](./permissions-audit/) | Audit and organize Claude Code permissions settings |
-| [dev-flow](./dev-flow/) | PR・git 運用（commit, create-pr, stacked-pr, babysit, ios-release-delivery、push 時レビューと PR 作成後の見守りフック） |
+| [dev-flow](./dev-flow/) | PR・git 運用（commit, create-pr, stacked-pr, babysit, ios-release-delivery, devin-cli、push 時レビュー・PR 作成時の Devin レビュー・PR 作成後の見守りフック。Devin は複数アカウントをプロファイルで切り替えられる） |
 | [doc-tools](./doc-tools/) | 文章・資料づくり（improve-japanese-writing, dark-report-html, publish-html-memo, publish-project-case, app-demo-media, mobbin-ui-research, comprehension-check） |
 | [harness-kit](./harness-kit/) | ハーネス運用（grill-me, improve-skill、セッション日時とモデル別注意点のフック） |
 
