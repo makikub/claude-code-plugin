@@ -1,0 +1,15 @@
+{
+  "name": "harness-kit",
+  "version": "0.1.0",
+  "description": "Claude Code ハーネス運用（セッション日時、モデル別の注意点、スキル改善、詰め質問）",
+  "author": {
+    "name": "Masaki Kubota"
+  },
+  "repository": "https://github.com/makikub/claude-code-plugin",
+  "license": "MIT",
+  "keywords": [
+    "hooks",
+    "skills",
+    "harness"
+  ]
+}

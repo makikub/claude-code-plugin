@@ -1,0 +1,15 @@
+{
+  "name": "dev-flow",
+  "version": "0.1.0",
+  "description": "PR・git 運用（コミット、PR 作成、スタック PR、PR 見守り、push 時レビュー）",
+  "author": {
+    "name": "Masaki Kubota"
+  },
+  "repository": "https://github.com/makikub/claude-code-plugin",
+  "license": "MIT",
+  "keywords": [
+    "git",
+    "pull-request",
+    "review"
+  ]
+}
