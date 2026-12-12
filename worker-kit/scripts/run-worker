@@ -1,0 +1,153 @@
+#!/bin/bash
+# run-worker <codex|agy> --prompt-file <file> --out <dir> [--mode read|write] [--cd <dir>]
+#            [--timeout <sec>] [--model <id>]
+#
+# Codex CLI か Antigravity CLI（agy）を非対話で1回動かし、結果を <out> に書き出す。
+# 指揮役の Claude Code がワーカーへ作業を渡すときの共通の入口。
+#
+# 書き出すもの:
+#   <out>/prompt.md    渡した指示
+#   <out>/result.md    ワーカーの最終応答
+#   <out>/raw.log      CLI の標準出力と標準エラー
+#   <out>/diff.patch   実行前後の作業ツリーの差分（git リポジトリのときだけ）
+#   <out>/meta.json    worker・mode・終了コード・所要秒数・変更ファイル数
+#
+# mode と各 CLI の権限（実測: codex-cli 0.166.0、agy 1.5.29、2026-12-12）:
+#   read  : codex -s read-only -c approval_policy=never
+#           agy   --mode plan --sandbox（編集もコマンド実行も拒否される）
+#   write : codex -s workspace-write -c approval_policy=never
+#           agy   --mode auto --sandbox（作業ディレクトリ内の編集とコマンド実行は通り、外への書き込みは拒否される）
+#   codex は approval_policy=never を付けないと、ユーザー設定の on-request と自動承認者によって
+#   read-only でも書き込みが通ることがある（実測）。
+#
+# 終了コード: 0 成功 / 2 引数エラー / 124 タイムアウト / 127 CLI が無い / その他は CLI の終了コード
+
+set -uo pipefail
+
+usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+WORKER=${1:-}
+[ -n "$WORKER" ] || usage
+shift
+
+MODE=read
+CWD=$PWD
+PROMPT_FILE=
+OUT=
+TIMEOUT=900
+MODEL=
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode) MODE=${2:-}; shift 2 ;;
+    --cd) CWD=${2:-}; shift 2 ;;
+    --prompt-file) PROMPT_FILE=${2:-}; shift 2 ;;
+    --out) OUT=${2:-}; shift 2 ;;
+    --timeout) TIMEOUT=${2:-}; shift 2 ;;
+    --model) MODEL=${2:-}; shift 2 ;;
+    *) echo "run-worker: 不明な引数: $1" >&2; usage ;;
+  esac
+done
+
+[ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || { echo "run-worker: --prompt-file が無い" >&2; exit 2; }
+[ -n "$OUT" ] || { echo "run-worker: --out が必要" >&2; exit 2; }
+[ -d "$CWD" ] || { echo "run-worker: --cd のディレクトリが無い: $CWD" >&2; exit 2; }
+case "$MODE" in read|write) ;; *) echo "run-worker: --mode は read か write" >&2; exit 2 ;; esac
+case "$TIMEOUT" in ''|*[!0-9]*) echo "run-worker: --timeout は秒数" >&2; exit 2 ;; esac
+
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
+CWD=$(cd "$CWD" && pwd)
+cp "$PROMPT_FILE" "$OUT/prompt.md"
+: > "$OUT/result.md"
+
+TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
+
+find_bin() {
+  local name=$1 p
+  p=$(command -v "$name" 2>/dev/null || true)
+  [ -n "$p" ] || p="$HOME/.local/bin/$name"
+  [ -x "$p" ] || { echo "run-worker: $name コマンドが見つからない" >&2; exit 127; }
+  echo "$p"
+}
+
+case "$WORKER" in
+  codex)
+    BIN=$(find_bin codex)
+    if [ "$MODE" = read ]; then SANDBOX=read-only; else SANDBOX=workspace-write; fi
+    CMD=("$BIN" exec -C "$CWD" -s "$SANDBOX" -c approval_policy=never --skip-git-repo-check
+         -o "$OUT/result.md")
+    [ -n "$MODEL" ] && CMD+=(-m "$MODEL")
+    CMD+=(-)
+    ;;
+  agy)
+    BIN=$(find_bin agy)
+    if [ "$MODE" = read ]; then AGY_MODE=plan; else AGY_MODE=auto; fi
+    CMD=("$BIN" -p "$(cat "$OUT/prompt.md")" --mode "$AGY_MODE" --sandbox
+         --output-format json --print-timeout "${TIMEOUT}s")
+    [ -n "$MODEL" ] && CMD+=(--model "$MODEL")
+    ;;
+  *) echo "run-worker: worker は codex か agy" >&2; exit 2 ;;
+esac
+
+IS_GIT=false
+if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  IS_GIT=true
+  # 実行前の状態を一時的な tree として控え、実行後との差分だけを取る（既存の未コミット変更を混ぜない）
+  BEFORE_TREE=$(cd "$CWD" && GIT_INDEX_FILE=$(mktemp -u) sh -c 'git add -A >/dev/null 2>&1 && git write-tree; rm -f "$GIT_INDEX_FILE"')
+fi
+
+START=$(date +%s)
+if [ -n "$TIMEOUT_BIN" ]; then
+  ( cd "$CWD" && "$TIMEOUT_BIN" "$((TIMEOUT + 30))" "${CMD[@]}" < "$OUT/prompt.md" ) > "$OUT/raw.log" 2>&1
+else
+  ( cd "$CWD" && "${CMD[@]}" < "$OUT/prompt.md" ) > "$OUT/raw.log" 2>&1
+fi
+RC=$?
+END=$(date +%s)
+
+STATUS=
+if [ "$WORKER" = agy ]; then
+  # agy の JSON 出力から最終応答と拒否された操作を取り出す
+  python3 - "$OUT/raw.log" "$OUT/result.md" "$OUT/agy-denied.txt" <<'PY' || true
+import json, sys
+raw, result, denied = sys.argv[1:4]
+obj = None
+for line in open(raw, encoding="utf-8", errors="replace"):
+    line = line.strip()
+    if line.startswith("{"):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            pass
+if obj:
+    open(result, "w").write(obj.get("response", ""))
+    d = obj.get("denied_actions") or []
+    if d:
+        open(denied, "w").write("\n".join(f'{x.get("action")}: {x.get("display_name")}' for x in d) + "\n")
+    print(obj.get("status", ""), file=open(result + ".status", "w"))
+PY
+  [ -f "$OUT/result.md.status" ] && STATUS=$(tr -d '\n' < "$OUT/result.md.status") && rm -f "$OUT/result.md.status"
+fi
+
+CHANGED=0
+if $IS_GIT; then
+  # 出力先が作業ディレクトリの中にあるときは差分から外す
+  EXCLUDE=()
+  case "$OUT/" in "$CWD"/*) EXCLUDE=(":(exclude)${OUT#"$CWD"/}") ;; esac
+  AFTER_TREE=$(cd "$CWD" && GIT_INDEX_FILE=$(mktemp -u) sh -c 'git add -A >/dev/null 2>&1 && git write-tree; rm -f "$GIT_INDEX_FILE"')
+  git -C "$CWD" diff "$BEFORE_TREE" "$AFTER_TREE" -- . ${EXCLUDE[@]+"${EXCLUDE[@]}"} > "$OUT/diff.patch"
+  CHANGED=$(git -C "$CWD" diff --name-only "$BEFORE_TREE" "$AFTER_TREE" -- . ${EXCLUDE[@]+"${EXCLUDE[@]}"} | wc -l | tr -d ' ')
+fi
+
+python3 - "$OUT/meta.json" <<PY
+import json, sys
+json.dump({
+  "worker": "$WORKER", "mode": "$MODE", "cwd": "$CWD", "model": "$MODEL" or None,
+  "exit_code": $RC, "timed_out": $RC == 124, "agy_status": "$STATUS" or None,
+  "duration_seconds": $((END - START)), "git": "$IS_GIT" == "true", "changed_files": $CHANGED,
+  "result_empty": open("$OUT/result.md").read().strip() == "",
+}, open(sys.argv[1], "w"), ensure_ascii=False, indent=2)
+PY
+
+exit $RC

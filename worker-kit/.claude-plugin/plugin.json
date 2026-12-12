@@ -1,0 +1,16 @@
+{
+  "name": "worker-kit",
+  "version": "0.1.0",
+  "description": "Claude Code を指揮役にして、Codex CLI と Antigravity CLI（agy）へ作業を委譲し、結果を検証する",
+  "author": {
+    "name": "Masaki Kubota"
+  },
+  "repository": "https://github.com/makikub/claude-code-plugin",
+  "license": "MIT",
+  "keywords": [
+    "orchestration",
+    "codex",
+    "antigravity",
+    "delegation"
+  ]
+}

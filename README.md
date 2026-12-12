@@ -10,6 +10,7 @@ A collection of plugins for Claude Code.
 | [dev-flow](./dev-flow/) | PR・git 運用（commit, create-pr, stacked-pr, babysit, ios-release-delivery, devin-cli、push 時レビュー・PR 作成時の Devin レビュー・PR 作成後の見守りフック。Devin は複数アカウントをプロファイルで切り替えられる） |
 | [doc-tools](./doc-tools/) | 文章・資料づくり（improve-japanese-writing, dark-report-html, publish-html-memo, publish-project-case, app-demo-media, mobbin-ui-research, comprehension-check, personal-slide） |
 | [harness-kit](./harness-kit/) | ハーネス運用（grill-me, improve-skill、モデル別注意点のフック） |
+| [worker-kit](./worker-kit/) | 指揮役（delegate。Claude Code から Codex CLI と Antigravity CLI へ作業を委譲し、差分と結果を検証する。権限と結果回収は `scripts/run-worker` にまとめる） |
 
 ## Installation
 
