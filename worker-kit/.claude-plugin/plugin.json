@@ -1,7 +1,7 @@
 {
   "name": "worker-kit",
-  "version": "0.1.0",
-  "description": "Claude Code を指揮役にして、Codex CLI と Antigravity CLI（agy）へ作業を委譲し、結果を検証する",
+  "version": "0.2.0",
+  "description": "Claude Code を指揮役にして、Codex CLI・Antigravity CLI（agy）・Grok Build CLI（grok、旧 Cursor CLI）へ作業を委譲し、結果を検証する",
   "author": {
     "name": "Masaki Kubota"
   },
@@ -11,6 +11,7 @@
     "orchestration",
     "codex",
     "antigravity",
-    "delegation"
+    "delegation",
+    "grok"
   ]
 }
