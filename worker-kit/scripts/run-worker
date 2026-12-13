@@ -1,8 +1,8 @@
 #!/bin/bash
-# run-worker <codex|agy> --prompt-file <file> --out <dir> [--mode read|write] [--cd <dir>]
-#            [--timeout <sec>] [--model <id>]
+# run-worker <codex|agy|grok> --prompt-file <file> --out <dir> [--mode read|write] [--cd <dir>]
+#            [--timeout <sec>] [--model <id>] [--no-update]
 #
-# Codex CLI か Antigravity CLI（agy）を非対話で1回動かし、結果を <out> に書き出す。
+# Codex CLI・Antigravity CLI（agy）・Grok Build CLI（grok、旧 Cursor CLI を統合）のどれかを非対話で1回動かし、結果を <out> に書き出す。
 # 指揮役の Claude Code がワーカーへ作業を渡すときの共通の入口。
 #
 # 書き出すもの:
@@ -10,13 +10,19 @@
 #   <out>/result.md    ワーカーの最終応答
 #   <out>/raw.log      CLI の標準出力と標準エラー
 #   <out>/diff.patch   実行前後の作業ツリーの差分（git リポジトリのときだけ）
-#   <out>/meta.json    worker・mode・終了コード・所要秒数・変更ファイル数
+#   <out>/update.log   起動前の更新（<cli> update）の出力
+#   <out>/meta.json    worker・mode・終了コード・所要秒数・変更ファイル数・更新前後の版
+#
+# 起動の直前に毎回 <cli> update で最新化する。失敗しても止めず、今の版のまま動かす（meta.json の
+# update が failed になる）。--no-update か環境変数 RUN_WORKER_NO_UPDATE=1 で飛ばせる。
 #
 # mode と各 CLI の権限（実測: codex-cli 0.166.0、agy 1.5.29、2026-12-12）:
 #   read  : codex -s read-only -c approval_policy=never
 #           agy   --mode plan --sandbox（編集もコマンド実行も拒否される）
+#           grok  --permission-mode plan --sandbox enabled（編集は拒否される）
 #   write : codex -s workspace-write -c approval_policy=never
 #           agy   --mode auto --sandbox（作業ディレクトリ内の編集とコマンド実行は通り、外への書き込みは拒否される）
+#           grok  --permission-mode auto --sandbox enabled（同上。実測: grok 2.0.21）
 #   codex は approval_policy=never を付けないと、ユーザー設定の on-request と自動承認者によって
 #   read-only でも書き込みが通ることがある（実測）。
 #
@@ -36,6 +42,9 @@ PROMPT_FILE=
 OUT=
 TIMEOUT=900
 MODEL=
+UPDATE=true
+[ "${RUN_WORKER_NO_UPDATE:-}" = 1 ] && UPDATE=false
+UPDATE_TIMEOUT=${RUN_WORKER_UPDATE_TIMEOUT:-180}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,6 +54,7 @@ while [ $# -gt 0 ]; do
     --out) OUT=${2:-}; shift 2 ;;
     --timeout) TIMEOUT=${2:-}; shift 2 ;;
     --model) MODEL=${2:-}; shift 2 ;;
+    --no-update) UPDATE=false; shift ;;
     *) echo "run-worker: 不明な引数: $1" >&2; usage ;;
   esac
 done
@@ -87,8 +97,33 @@ case "$WORKER" in
          --output-format json --print-timeout "${TIMEOUT}s")
     [ -n "$MODEL" ] && CMD+=(--model "$MODEL")
     ;;
-  *) echo "run-worker: worker は codex か agy" >&2; exit 2 ;;
+  grok)
+    BIN=$(find_bin grok)
+    if [ "$MODE" = read ]; then GROK_MODE=plan; else GROK_MODE=auto; fi
+    # --no-auto-update: 実行中の自動更新を止める（更新は起動前の grok update で済ませる）
+    CMD=("$BIN" --prompt-file "$OUT/prompt.md" --cwd "$CWD" --permission-mode "$GROK_MODE"
+         --sandbox enabled --output-format json --no-auto-update)
+    [ -n "$MODEL" ] && CMD+=(-m "$MODEL")
+    ;;
+  *) echo "run-worker: worker は codex・agy・grok のどれか" >&2; exit 2 ;;
 esac
+
+# 起動前の最新化。失敗しても今の版で続ける
+cli_version() { "$BIN" --version 2>/dev/null | head -1 | tr -d '"\\'; }
+VERSION_BEFORE=$(cli_version)
+UPDATE_STATUS=skipped
+if $UPDATE; then
+  if [ -n "$TIMEOUT_BIN" ]; then
+    "$TIMEOUT_BIN" "$UPDATE_TIMEOUT" "$BIN" update < /dev/null > "$OUT/update.log" 2>&1
+  else
+    "$BIN" update < /dev/null > "$OUT/update.log" 2>&1
+  fi
+  if [ $? -eq 0 ]; then UPDATE_STATUS=ok; else
+    UPDATE_STATUS=failed
+    echo "run-worker: $WORKER の更新に失敗した。今の版（$VERSION_BEFORE）で続ける（$OUT/update.log）" >&2
+  fi
+fi
+VERSION_AFTER=$(cli_version)
 
 IS_GIT=false
 if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -107,25 +142,33 @@ RC=$?
 END=$(date +%s)
 
 STATUS=
-if [ "$WORKER" = agy ]; then
-  # agy の JSON 出力から最終応答と拒否された操作を取り出す
-  python3 - "$OUT/raw.log" "$OUT/result.md" "$OUT/agy-denied.txt" <<'PY' || true
+if [ "$WORKER" = agy ] || [ "$WORKER" = grok ]; then
+  # JSON 出力から最終応答と拒否された操作を取り出す（agy は response/status、grok は text/stopReason）
+  python3 - "$OUT/raw.log" "$OUT/result.md" "$OUT/denied.txt" <<'PY' || true
 import json, sys
 raw, result, denied = sys.argv[1:4]
-obj = None
-for line in open(raw, encoding="utf-8", errors="replace"):
-    line = line.strip()
-    if line.startswith("{"):
+# 標準エラーの行が混ざり、grok は複数行に整形した JSON を出すので、行頭の { から読める最後の1つを取る
+text = open(raw, encoding="utf-8", errors="replace").read()
+dec, obj, pos = json.JSONDecoder(), None, 0
+while True:
+    i = text.find("{", pos)
+    if i < 0:
+        break
+    if i == 0 or text[i - 1] == "\n":
         try:
-            obj = json.loads(line)
+            cand, end = dec.raw_decode(text, i)
+            if isinstance(cand, dict):
+                obj, pos = cand, end
+                continue
         except ValueError:
             pass
+    pos = i + 1
 if obj:
-    open(result, "w").write(obj.get("response", ""))
+    open(result, "w").write(obj.get("response") or obj.get("text") or "")
     d = obj.get("denied_actions") or []
     if d:
         open(denied, "w").write("\n".join(f'{x.get("action")}: {x.get("display_name")}' for x in d) + "\n")
-    print(obj.get("status", ""), file=open(result + ".status", "w"))
+    print(obj.get("status") or obj.get("stopReason") or "", file=open(result + ".status", "w"))
 PY
   [ -f "$OUT/result.md.status" ] && STATUS=$(tr -d '\n' < "$OUT/result.md.status") && rm -f "$OUT/result.md.status"
 fi
@@ -144,9 +187,10 @@ python3 - "$OUT/meta.json" <<PY
 import json, sys
 json.dump({
   "worker": "$WORKER", "mode": "$MODE", "cwd": "$CWD", "model": "$MODEL" or None,
-  "exit_code": $RC, "timed_out": $RC == 124, "agy_status": "$STATUS" or None,
+  "exit_code": $RC, "timed_out": $RC == 124, "worker_status": "$STATUS" or None,
   "duration_seconds": $((END - START)), "git": "$IS_GIT" == "true", "changed_files": $CHANGED,
   "result_empty": open("$OUT/result.md").read().strip() == "",
+  "update": "$UPDATE_STATUS", "version_before": "$VERSION_BEFORE" or None, "version_after": "$VERSION_AFTER" or None,
 }, open(sys.argv[1], "w"), ensure_ascii=False, indent=2)
 PY
 
