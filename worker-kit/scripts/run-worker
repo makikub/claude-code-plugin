@@ -106,6 +106,9 @@ case "$WORKER" in
     CMD=("$BIN" --prompt-file "$OUT/prompt.md" --cwd "$CWD" --permission-mode "$GROK_MODE"
          --sandbox enabled --output-format json --no-auto-update)
     [ -n "$MODEL" ] && CMD+=(-m "$MODEL")
+    # 指揮役（Claude Code）のスキルや設定を読み込ませない。~/.grok/config.toml が無いクラウドでも効かせる
+    export GROK_CLAUDE_SKILLS_ENABLED=false GROK_CLAUDE_RULES_ENABLED=false \
+           GROK_CLAUDE_AGENTS_ENABLED=false GROK_CLAUDE_MCPS_ENABLED=false GROK_CLAUDE_HOOKS_ENABLED=false
     ;;
   *) echo "run-worker: worker は codex・agy・grok のどれか" >&2; exit 2 ;;
 esac

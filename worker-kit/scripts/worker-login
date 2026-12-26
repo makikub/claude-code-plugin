@@ -30,7 +30,9 @@ logged_in() {
   case "$CLI" in
     codex) codex login status ;;
     agy)   agy login --status ;;
-    grok)  grok whoami ;;
+    # grok 1.0.116 には whoami が無く、モデルへの質問として実行されて利用枠を使う。
+    # models はモデルを呼ばないが、未ログインでも 0 を返すので出力で見分ける
+    grok)  grok models | grep '^You are logged in' ;;
   esac < /dev/null > /dev/null 2>&1
 }
 # 終了済みのゾンビは待機中とみなさない（コンテナでは回収されずに残ることがある）

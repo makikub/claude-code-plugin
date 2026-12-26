@@ -40,6 +40,10 @@ CLI が無い、または通信が拒否されたときは、足りない設定�
 - `run-worker` を通さず `--mode` なしで agy を呼ばない。`--sandbox` だけでは作業ディレクトリの編集が通る（実測: agy 1.6.4）
 - codex の `raw.log` に `ab.chatgpt.com` などへの 403 や WebSocket の再接続が出ても、`result.md` に応答があれば無視してよい
 
+- grok のログイン確認に `grok whoami` を使わない。1.0.116 ではモデルへの質問として実行され、利用枠を使う。`worker-login grok status` を使う
+- grok の残り枠は、対話画面（tmux など）の `/usage` で見る。`grok usage` は、この版では表示できない
+- grok の `raw.log` に出る `total_cost_usd` は、請求額とは限らない。サブスクの枠から引かれているかは `/usage` で確かめる
+
 ## Antigravity の規約
 
 [追加規約](https://antigravity.google/terms)の6条は、改変していない `agy` を別のハーネスから呼ぶことを認めている（2026-12-26 確認）。禁止は、ログインのトークンを `agy` の外で使うこと、モデルの中継に使うこと、利用枠を他人と共有すること。
