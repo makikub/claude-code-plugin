@@ -58,7 +58,7 @@
     },
     {
       "name": "work-mode",
-      "description": "仕事の入口。依頼の種類を見分け、その種類の playbook だけを読んで進める（開発、AWS 接続、クラウドでの動作確認、記事執筆）",
+      "description": "仕事の入口。依頼の種類を見分け、その種類の playbook だけを読んで進める（開発、AWS 接続、クラウドでの動作確認、記事執筆、動画制作）",
       "version": "0.1.0",
       "author": {
         "name": "Masaki Kubota"

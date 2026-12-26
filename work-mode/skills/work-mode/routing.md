@@ -10,7 +10,7 @@
 | [aws](playbooks/aws.md) | AWS や外部 API への接続テスト、状態の確認、配備、設定やデータの変更 |
 | [cloud-check](playbooks/cloud-check.md) | Claude のクラウド環境でアプリやテストを動かして確かめる |
 | [writing](playbooks/writing.md) | ブログや記事の下書き、推敲、公開の準備 |
-| video（準備中） | 動画や画像の制作。playbook がまだないので、3 の扱いで進める |
+| [video](playbooks/video.md) | 動画や画像の制作、編集、素材の生成 |
 
 - 開発の依頼で動作確認も要るときは、development を選び、確認の段で cloud-check を読む
 - 「クラウドで確認」が AWS 上の環境を指していると読めるときは、aws を選ぶ。どちらにも読めるときは、選んだ読み方を伝えてから進む
