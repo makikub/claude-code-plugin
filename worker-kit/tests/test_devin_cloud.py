@@ -8,6 +8,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "devin-cloud"
 ORG = "/v3/organizations/org-1/sessions"
@@ -83,16 +84,18 @@ class DevinCloudTest(unittest.TestCase):
         self.run_cli("check", DEVIN_API_KEY="cog_x")
         self.assertEqual(self.srv.seen[1][3], "Bearer cog_x")
 
-    def test_create_needs_limit(self):
-        r = self.run_cli("create", "--prompt-file", str(self.text))
+    def test_create_needs_go(self):
+        r = self.run_cli("create", "--prompt-file", str(self.text), "--max-acu", "2")
         self.assertEqual(r.returncode, 0)
         self.assertEqual(self.srv.seen, [])
         self.assertIn("まだ送っていません", r.stderr)
-        self.assertEqual(self.run_cli("create", "--prompt-file", str(self.text), "--max-acu", "0").returncode, 1)
+        self.assertIn("ドルの上限を付けられない", r.stderr)
+        self.assertEqual(json.loads(r.stdout)["max_acu_limit"], 2)
+        self.assertEqual(self.run_cli("create", "--prompt-file", str(self.text), "--max-acu", "0", "--go").returncode, 1)
         self.assertEqual(self.posts(), [])
 
     def test_create(self):
-        r = self.run_cli("create", "--prompt-file", str(self.text), "--repo", "o/r", "--mode", "lite", "--max-acu", "2")
+        r = self.run_cli("create", "--prompt-file", str(self.text), "--repo", "o/r", "--mode", "lite", "--max-acu", "2", "--go")
         self.assertEqual(json.loads(r.stdout)["session_id"], "devin-abc")
         self.assertEqual(self.posts()[0][1:3], (ORG, {
             "prompt": "do it", "tags": ["claude-code"], "repos": ["o/r"], "devin_mode": "lite", "max_acu_limit": 2}))
@@ -104,6 +107,14 @@ class DevinCloudTest(unittest.TestCase):
         self.assertIn(ORG + "/devin-abc", [s[1] for s in self.srv.seen])
         out = json.loads(self.run_cli("status", "devin-abc", "--all").stdout)
         self.assertEqual(out["devin_messages"], ["start", "done"])
+
+    def test_usage_is_in_dollars_and_zero_acu_is_not_reported(self):
+        out = json.loads(self.run_cli("status", "devin-abc").stdout)
+        self.assertIn("API では取れない", out["usage"]["on_demand_usd"])
+        self.assertEqual(out["usage"]["acus"], 0.4)
+        with mock.patch.dict(SESSION, {"on_demand_usage": 0, "acus_consumed": 0.0}):
+            out = json.loads(self.run_cli("status", "devin-abc").stdout)
+        self.assertEqual(out["usage"], {"on_demand_usd": 0})
 
     def test_send_needs_go(self):
         self.run_cli("send", "devin-abc", "--message-file", str(self.text))

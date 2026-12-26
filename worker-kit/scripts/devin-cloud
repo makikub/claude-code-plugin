@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Devin のクラウド（API v3）に仕事を渡し、状況と結果を受け取る（標準ライブラリだけで動く）。
 
-利用枠を使う create と send は、--max-acu / --go を付けない限り内容を表示するだけで何も送らない。
+利用枠を使う create と send は、--go を付けない限り内容を表示するだけで何も送らない。
 キーは DEVIN_API_KEY があれば送る。無ければ付けずに送り、クラウド環境の
 ネットワークシークレットがプロキシ側で付ける。
 """
@@ -18,6 +18,10 @@ from pathlib import Path
 DEFAULT_BASE = "https://api.devin.ai"
 TAG = "claude-code"
 MODES = ["normal", "fast", "fusion", "lite", "ultra", "swe-2-medium", "swe-2-high", "swe-2-max"]
+LIMIT_NOTE = """費用の上限について:
+- API ではドルの上限を付けられない
+- --max-acu は ACU 単位の上限。ドル表示の契約で効くかは確かめられていない
+- ドルの歯止めは Devin の Settings > Usage & limits にある（セッションごとの上限、クレジットの自動追加）"""
 STOPPED = {"exit", "error", "suspended"}
 
 
@@ -91,8 +95,20 @@ def session_path(org, sid):
     return f"/v3/organizations/{org}/sessions/{sid}"
 
 
+def usage(s):
+    # ドルの値は Teams の契約でだけ返り、枠を超えた分だけを表す。ほかの契約では項目が無い
+    usd = s.get("on_demand_usage")
+    acus = s.get("acus_consumed")
+    return {
+        "on_demand_usd": usd if usd is not None else "API では取れない。Devin の Settings > Usage & limits で見る",
+        # 0 は「使っていない」とは限らないので、値があるときだけ出す
+        **({"acus": acus} if acus else {}),
+    }
+
+
 def summary(s):
-    out = {k: s.get(k) for k in ("session_id", "url", "title", "status", "status_detail", "acus_consumed")}
+    out = {k: s.get(k) for k in ("session_id", "url", "title", "status", "status_detail")}
+    out["usage"] = usage(s)
     out["pull_requests"] = [f"{p.get('pr_url')} ({p.get('pr_state')})" for p in s.get("pull_requests") or []]
     return out
 
@@ -132,13 +148,14 @@ def cmd_create(a):
         body["repos"] = a.repo
     if a.mode:
         body["devin_mode"] = a.mode
-    if a.max_acu is None:
+    if a.max_acu is not None:
+        if a.max_acu < 1:
+            raise DevinError("--max-acu は1以上の整数です")
+        body["max_acu_limit"] = a.max_acu
+    if not a.go:
         show(body)
-        print("まだ送っていません。承認をもらってから --max-acu <上限> を付けて実行します", file=sys.stderr)
+        print(f"{LIMIT_NOTE}\nまだ送っていません。承認をもらってから --go を付けて実行します", file=sys.stderr)
         return
-    if a.max_acu < 1:
-        raise DevinError("--max-acu は1以上の整数です")
-    body["max_acu_limit"] = a.max_acu
     show(summary(call("POST", f"/v3/organizations/{org_id()}/sessions", body)))
 
 
@@ -185,7 +202,8 @@ def main():
     c.add_argument("--title")
     c.add_argument("--repo", action="append", help="owner/name。複数可")
     c.add_argument("--mode", choices=MODES)
-    c.add_argument("--max-acu", type=int, help="利用量の上限（ACU）。付けたときだけ送る")
+    c.add_argument("--max-acu", type=int, help="利用量の上限（ACU）。ドルの上限ではない")
+    c.add_argument("--go", action="store_true", help="付けたときだけ送る")
     c.set_defaults(run=cmd_create)
     s = sub.add_parser("status", help="状況と最後の報告")
     s.add_argument("session")
