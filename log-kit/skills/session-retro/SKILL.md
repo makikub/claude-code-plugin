@@ -9,7 +9,7 @@ argument-hint: "[期間（日数）| 探したい言葉 | セッション ID]"
 記録は [send-log](../../scripts/send-log) フックが送ったもの。読むには `scripts/log-api` を使う（`${CLAUDE_PLUGIN_ROOT}/scripts/log-api`）。
 
 ```bash
-log-api "summary?days=7"                      # 利用量、スキル、失敗と拒否の内訳
+log-api "summary?days=7"                      # 件数、スキル、ツールごとの失敗
 log-api "sessions?days=7&sort=trouble"        # つまずきが多い順の一覧
 log-api "sessions?days=90" --data-urlencode "q=デプロイ"   # 依頼と返答から探す
 log-api "session/<ID>"                        # 1セッションの流れ（ツールは見出しだけ）
@@ -29,7 +29,7 @@ log-api "session/<ID>/<記録の ID>"            # 1件の全文
 |---|---|
 | スキルや playbook の手順が間違っている、足りない | その SKILL.md か playbook（プラグインのリポジトリで直して PR） |
 | 利用者が同じ指示を繰り返している | CLAUDE.md か、プロジェクトの指示 |
-| 許可待ちや拒否が繰り返されている | 設定。permissions-audit に渡す |
+| 許可で止まった失敗が繰り返されている | 設定。permissions-audit に渡す |
 | 環境の不足（接続先、ツール、鍵） | 環境の設定。利用者に頼む内容を1つにまとめる |
 
 5. 報告する。先に結論（いちばん効く直しを1つ）、次に根拠のセッション（ID と日時）、最後に残りの候補。直しは頼まれてから PR にする
@@ -40,4 +40,4 @@ log-api "session/<ID>/<記録の ID>"            # 1件の全文
 
 - `HARNESS_LOG_URL` が無い、または 401: 設定がまだ。[README](../../README.md) の手順を利用者に渡す
 - 一覧に出ないセッション: 対象外のリポジトリに触れたか、対象のリポジトリを判定できなかった。記録は残っていないので、手元のログか本人の記憶に頼る
-- `summary` の金額は API の単価で計算した目安で、サブスクの請求額ではない
+- トークン数と費用: 記録していない

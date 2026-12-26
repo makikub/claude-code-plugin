@@ -226,6 +226,10 @@ class SendLog(unittest.TestCase):
             self.fire("Stop", last_assistant_message="12")
             self.assertEqual([b["text"] for _, b in self.server.got], [str(i) for i in range(13)])
 
+    def test_skill_name_is_in_meta(self):
+        self.fire("PostToolUse", tool_name="Skill", tool_input={"skill": "dev-flow:commit"}, tool_response="")
+        self.assertEqual(self.server.got[0][0]["skill"], "dev-flow:commit")
+
     def test_repo_names_accumulate(self):
         other = self.repo("other", "https://github.com/friend/b.git")
         self.fire("PostToolUse", tool_name="Read", tool_input={"file_path": f"{other}/a"}, tool_response="")

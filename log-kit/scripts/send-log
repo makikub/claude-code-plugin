@@ -301,7 +301,7 @@ def build(event, foreign, deny):
         given = body["input"]
         lead = next((given[k] for k in ("description", "file_path", "skill", "query", "url", "command", "prompt")
                      if isinstance(given.get(k), str)), "")
-        meta.update(tool=event["tool_name"], ok=name == "PostToolUse", ms=event.get("duration_ms"), preview=lead[:120])
+        meta.update(tool=event["tool_name"], skill=given.get("skill") if event["tool_name"] == "Skill" else None, ok=name == "PostToolUse", ms=event.get("duration_ms"), preview=lead[:120])
     return meta, body
 
 

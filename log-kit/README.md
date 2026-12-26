@@ -32,4 +32,4 @@
 - **クラウド:** 環境の Environment variables に上の変数、Allowed domains に保存先のホスト、Network secrets に保存先のホストとヘッダー `Authorization`（値は `Bearer <トークン>`）を入れる
 - **Mac:** `~/.claude/settings.json` の `env` に上の変数を入れ、トークンは `security add-generic-password -s harness-log -a "$USER" -w` でキーチェーンに入れる
 
-利用量と費用は Claude Code の OpenTelemetry から取る。同じ保存先の `/v1/logs` に `http/json` で送る。
+OpenTelemetry は使わない。環境変数を入れると全セッションに効き、対象外のセッションの詳細が上の判定を通らずに送られる。
