@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Gemini API で画像と動画を生成する（標準ライブラリだけで動く）。
+
+--max-usd を付けない限り、概算額を出すだけで何も送らない。
+キーは GEMINI_API_KEY があれば送る。無ければ付けずに送り、クラウド環境の
+ネットワークシークレットがプロキシ側で付ける。
+"""
+import argparse
+import base64
+import json
+import mimetypes
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_BASE = "https://generativelanguage.googleapis.com"
+KEY_HEADER = "x-goog-api-key"
+
+IMAGE_MODEL = "gemini-nano-banana-3"
+VIDEO_MODEL = "gemini-omni-1.2-flash"
+# 出力の単価（USD）。2026-12-26 に https://aistudio.google.com/docs/pricing で確認
+PRICES_CHECKED = "2026-12-26"
+IMAGE_USD = {"1K": 0.0336, "2K": 0.0504, "4K": 0.113}
+VIDEO_USD_PER_SEC = {"360p": 0.023, "720p": 0.07, "1080p": 0.104, "4k": 0.209}
+IMAGE_ASPECTS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"]
+
+
+class MediaError(Exception):
+    pass
+
+
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """別ホストへの転送にはキーを付けない。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            for name in [h for h in new.headers if h.lower() == KEY_HEADER]:
+                del new.headers[name]
+        return new
+
+
+OPENER = urllib.request.build_opener(SafeRedirect)
+
+
+def base_url():
+    base = os.environ.get("GEMINI_MEDIA_BASE", DEFAULT_BASE)
+    # キーを送る先なので、差し替えはテスト用のローカルだけに限る
+    if base != DEFAULT_BASE and urllib.parse.urlsplit(base).hostname != "127.0.0.1":
+        raise MediaError("GEMINI_MEDIA_BASE は 127.0.0.1 だけ指定できます")
+    return base
+
+
+def call(method, path, body=None, timeout=300, raw=False):
+    headers = {"Content-Type": "application/json"}
+    key = os.environ.get("GEMINI_API_KEY")
+    if key:
+        headers[KEY_HEADER] = key
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base_url() + path, data=data, headers=headers, method=method)
+    try:
+        with OPENER.open(req, timeout=timeout) as res:
+            content = res.read()
+    except urllib.error.HTTPError as e:
+        raise MediaError(explain(e.code, e.read().decode("utf-8", "replace"))) from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        note = "" if method == "GET" else "。受け付けられて課金された可能性があるので、そのまま再実行しない"
+        raise MediaError(f"通信に失敗: {getattr(e, 'reason', e)}{note}") from None
+    return content if raw else json.loads(content)
+
+
+def explain(code, text):
+    try:
+        parsed = json.loads(text)
+        error = (parsed[0] if isinstance(parsed, list) else parsed)["error"]
+        message = error.get("message", "")
+        reasons = [d.get("reason") for d in error.get("details", []) if isinstance(d, dict)]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        message, reasons = text[:300], []
+    if "ACCESS_DENIED" in reasons or "unregistered callers" in message:
+        return f"HTTP {code}: キーが付いていない。ネットワークシークレットか GEMINI_API_KEY を設定する"
+    if "API_KEY_INVALID" in reasons:
+        return f"HTTP {code}: キーが無効。値と、シークレットのヘッダー名（{KEY_HEADER}、接頭辞なし）を確認する"
+    return f"HTTP {code}: {message}"
+
+
+def inline(path):
+    mime = mimetypes.guess_type(path)[0] or ""
+    if not mime.startswith("image/"):
+        raise MediaError(f"画像ファイルではない: {path}")
+    try:
+        return mime, base64.b64encode(Path(path).read_bytes()).decode()
+    except OSError as e:
+        raise MediaError(f"読めない: {path}: {e.strerror}") from None
+
+
+def approve(usd, what, max_usd):
+    print(f"概算: ${usd:.3f}（{what}、単価は {PRICES_CHECKED} 時点。入力と思考の分は別）")
+    if max_usd is None:
+        print("何も送っていない。生成するには --max-usd <上限額> を付ける")
+        return False
+    if usd > max_usd:
+        raise MediaError(f"概算 ${usd:.3f} が上限 ${max_usd} を超えるので送らない")
+    return True
+
+
+def new_path(out, suffix):
+    """既存ファイルを上書きしない保存先を返す。"""
+    path = Path(out)
+    path = path.with_name(path.name + suffix) if path.suffix != suffix else path
+    stem, n = path.stem, 2
+    while path.exists():
+        path = path.with_name(f"{stem}-{n}{suffix}")
+        n += 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def save(out, suffix, content, meta):
+    path = new_path(out, suffix)
+    path.write_bytes(content)
+    path.with_name(path.name + ".json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
+    print(f"保存: {path}")
+
+
+def cmd_check(args):
+    models = {m["name"].split("/")[-1] for m in call("GET", "/v1beta/models?pageSize=1000").get("models", [])}
+    print("キーは有効")
+    for model in (IMAGE_MODEL, VIDEO_MODEL):
+        print(f"{model}: {'一覧にある' if model in models else '一覧にない（モデル名の変更を確認する）'}")
+
+
+def cmd_image(args):
+    usd = IMAGE_USD[args.size] * args.count
+    parts = [{"text": args.prompt}]
+    for path in args.image:
+        mime, data = inline(path)
+        parts.append({"inlineData": {"mimeType": mime, "data": data}})
+    if not approve(usd, f"{IMAGE_MODEL} {args.size} {args.count}枚", args.max_usd):
+        return
+    config = {"imageSize": args.size}
+    if args.aspect:
+        config["aspectRatio"] = args.aspect
+    body = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": config},
+    }
+    for _ in range(args.count):
+        res = call("POST", f"/v1beta/models/{IMAGE_MODEL}:generateContent", body)
+        candidates = res.get("candidates") or [{}]
+        images = [
+            p["inlineData"]
+            for p in candidates[0].get("content", {}).get("parts", [])
+            if "inlineData" in p and not p.get("thought")
+        ]
+        if not images:
+            reason = candidates[0].get("finishReason") or res.get("promptFeedback")
+            raise MediaError(f"画像が返らなかった: {reason}")
+        meta = {"model": IMAGE_MODEL, "prompt": args.prompt, "config": config, "usage": res.get("usageMetadata")}
+        for image in images:
+            suffix = {"image/png": ".png", "image/webp": ".webp"}.get(image.get("mimeType"), ".jpg")
+            save(args.out, suffix, base64.b64decode(image["data"]), meta)
+
+
+def cmd_video(args):
+    usd = VIDEO_USD_PER_SEC[args.resolution] * args.seconds
+    content = args.prompt
+    if args.image:
+        mime, data = inline(args.image)
+        content = [{"type": "image", "mime_type": mime, "data": data}, {"type": "text", "text": args.prompt}]
+    if not approve(usd, f"{VIDEO_MODEL} {args.resolution} {args.seconds}秒", args.max_usd):
+        return
+    body = {
+        "model": VIDEO_MODEL,
+        "input": content,
+        "response_format": {
+            "type": "video",
+            "aspect_ratio": args.aspect,
+            "resolution": args.resolution,
+            "duration": f"{args.seconds}s",
+            "delivery": "uri",
+        },
+        "store": True,
+        "background": True,
+    }
+    if args.image:
+        body["generation_config"] = {"video_config": {"task": "image_to_video"}}
+    job = call("POST", "/v1beta/interactions", body)
+    print(f"受付: {job.get('id')}（途中で切れたら fetch で受け取る。再生成しない）", flush=True)
+    finish(job, args.out, args.wait)
+
+
+def cmd_fetch(args):
+    finish(call("GET", interaction_path(args.id)), args.out, args.wait)
+
+
+def interaction_path(job_id):
+    return "/v1beta/interactions/" + urllib.parse.quote(str(job_id), safe="")
+
+
+def finish(job, out, wait):
+    job_id, deadline = job.get("id"), time.monotonic() + wait
+    poll = float(os.environ.get("GEMINI_MEDIA_POLL", "10"))
+
+    def pause():
+        if time.monotonic() > deadline:
+            raise MediaError(f"{wait}秒で終わらなかった。あとで: gemini-media fetch {job_id} --out {out}")
+        time.sleep(poll)
+
+    while job.get("status") in ("in_progress", "queued"):
+        pause()
+        job = call("GET", interaction_path(job_id))
+    if job.get("status") != "completed":
+        raise MediaError(f"生成が {job.get('status')} で終わった: {job.get('error')}")
+    videos = [
+        c
+        for step in job.get("steps", [])
+        if step.get("type") == "model_output"
+        for c in step.get("content", [])
+        if c.get("type") == "video"
+    ]
+    if not videos:
+        raise MediaError("完了したが動画が入っていない（安全フィルターの可能性）")
+    meta = {"model": job.get("model"), "interaction": job_id, "usage": job.get("usage")}
+    for video in videos:
+        if video.get("data"):
+            save(out, ".mp4", base64.b64decode(video["data"]), meta)
+            continue
+        # 応答の URL へは直接つながず、ファイル ID だけを取り出して API のホストから取る
+        match = re.search(r"files/([A-Za-z0-9_-]+)", video.get("uri") or "")
+        if not match:
+            raise MediaError("動画のファイル ID を読み取れない")
+        file_path = f"/v1beta/files/{match.group(1)}"
+        while (state := call("GET", file_path).get("state")) == "PROCESSING":
+            pause()
+        if state != "ACTIVE":
+            raise MediaError(f"動画ファイルの状態が {state}")
+        save(out, ".mp4", call("GET", file_path + ":download?alt=media", raw=True), meta)
+
+
+def seconds(value):
+    n = int(value)
+    if not 3 <= n <= 15:
+        raise argparse.ArgumentTypeError("3〜15 の整数")
+    return n
+
+
+def count(value):
+    n = int(value)
+    if not 1 <= n <= 10:
+        raise argparse.ArgumentTypeError("1〜10 の整数")
+    return n
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="gemini-media", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("check", help="キーとモデルを確かめる（無料）").set_defaults(run=cmd_check)
+
+    p = sub.add_parser("image", help="画像を生成・編集する")
+    p.add_argument("prompt")
+    p.add_argument("--out", required=True)
+    p.add_argument("--image", action="append", default=[], help="参照・編集する画像（複数可）")
+    p.add_argument("--size", choices=IMAGE_USD, default="1K")
+    p.add_argument("--aspect", choices=IMAGE_ASPECTS)
+    p.add_argument("--count", type=count, default=1)
+    p.add_argument("--max-usd", type=float)
+    p.set_defaults(run=cmd_image)
+
+    p = sub.add_parser("video", help="動画を生成する")
+    p.add_argument("prompt")
+    p.add_argument("--out", required=True)
+    p.add_argument("--image", help="最初のコマにする画像")
+    p.add_argument("--resolution", choices=VIDEO_USD_PER_SEC, default="720p")
+    p.add_argument("--aspect", choices=["16:9", "9:16"], default="16:9")
+    p.add_argument("--seconds", type=seconds, default=5)
+    p.add_argument("--wait", type=int, default=540)
+    p.add_argument("--max-usd", type=float)
+    p.set_defaults(run=cmd_video)
+
+    p = sub.add_parser("fetch", help="受付済みの動画を受け取る（追加課金なし）")
+    p.add_argument("id")
+    p.add_argument("--out", required=True)
+    p.add_argument("--wait", type=int, default=540)
+    p.set_defaults(run=cmd_fetch)
+
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except MediaError as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

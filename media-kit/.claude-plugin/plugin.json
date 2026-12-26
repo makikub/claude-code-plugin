@@ -1,0 +1,15 @@
+{
+  "name": "media-kit",
+  "version": "0.1.0",
+  "description": "Gemini API で画像と動画を生成する。実行前に概算額を出し、上限額を渡したときだけ生成する",
+  "author": {
+    "name": "Masaki Kubota"
+  },
+  "repository": "https://github.com/makikub/claude-code-plugin",
+  "license": "MIT",
+  "keywords": [
+    "image-generation",
+    "video-generation",
+    "gemini"
+  ]
+}
