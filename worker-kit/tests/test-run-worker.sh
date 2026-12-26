@@ -41,6 +41,7 @@ echo "Hooks loaded with 1 error." >&2
 printf '{\n  "text": "grok done",\n  "stopReason": "end_turn"\n}\n'
 SH
 chmod +x "$T/bin/"*
+unset CLAUDE_CODE_REMOTE RUN_WORKER_NO_UPDATE
 export PATH="$T/bin:$PATH" FAKE_ARGS="$T/args" FAKE_UPD="$T/upd"
 
 cd "$T/repo" && git init -q && echo base > a.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm init
@@ -88,6 +89,9 @@ check "--no-update で更新を飛ばす" '[ ! -s "$T/upd" ] && grep -q "\"updat
 : > "$T/upd"
 RUN_WORKER_NO_UPDATE=1 "$RW" agy --cd "$T/repo" --prompt-file "$T/p.md" --out "$T/u3" >/dev/null
 check "RUN_WORKER_NO_UPDATE=1 でも飛ばす" '[ ! -s "$T/upd" ]'
+: > "$T/upd"
+CLAUDE_CODE_REMOTE=true "$RW" agy --cd "$T/repo" --prompt-file "$T/p.md" --out "$T/u5" >/dev/null
+check "クラウドセッションでは更新を飛ばす" '[ ! -s "$T/upd" ]'
 FAKE_UPDATE_RC=1 "$RW" agy --cd "$T/repo" --prompt-file "$T/p.md" --out "$T/u4" >/dev/null 2>&1
 check "更新に失敗しても本体は動いて 0 で終わる" '[ $? -eq 0 ] && grep -q "agy done" "$T/u4/result.md" && grep -q "\"update\": \"failed\"" "$T/u4/meta.json"'
 

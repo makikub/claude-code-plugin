@@ -15,6 +15,7 @@
 #
 # 起動の直前に毎回 <cli> update で最新化する。失敗しても止めず、今の版のまま動かす（meta.json の
 # update が failed になる）。--no-update か環境変数 RUN_WORKER_NO_UPDATE=1 で飛ばせる。
+# クラウドセッション（CLAUDE_CODE_REMOTE=true）では、版をセットアップスクリプトに任せて常に飛ばす。
 #
 # mode と各 CLI の権限（実測: codex-cli 0.166.0、agy 1.5.29、2026-12-12）:
 #   read  : codex -s read-only -c approval_policy=never
@@ -44,6 +45,7 @@ TIMEOUT=900
 MODEL=
 UPDATE=true
 [ "${RUN_WORKER_NO_UPDATE:-}" = 1 ] && UPDATE=false
+[ "${CLAUDE_CODE_REMOTE:-}" = true ] && UPDATE=false
 UPDATE_TIMEOUT=${RUN_WORKER_UPDATE_TIMEOUT:-180}
 
 while [ $# -gt 0 ]; do

@@ -13,6 +13,8 @@ grok は Grok Build CLI。2026年11月に Cursor が Grok Build へ改名され�
 
 ## 前提
 
+`CLAUDE_CODE_REMOTE=true`（クラウドセッション）なら、先に `${CLAUDE_PLUGIN_ROOT}/references/cloud.md` を読む。CLI の導入とログインの手順がこの節と違う。
+
 - `codex`・`agy`・`grok` は `~/.local/bin/`。認証は `codex login status` と `grok whoami` が `Logged in`、agy は `agy -p "ok" --output-format json` が `"status":"SUCCESS"` を返すこと。切れていたらユーザーに `codex login` / `agy login` / `grok login` を依頼する（ブラウザ認証）
 - Bash には `dangerouslyDisableSandbox: true` を付ける（ネットワークが要る）。所要は数十秒から数分なので、`timeout` を明示するか `run_in_background` で回す
 - ワーカー自身のモデルと推論量は各 CLI の設定（`~/.codex/config.toml`、agy の設定）が唯一の真実。ユーザーが名指ししたときだけ `--model` を渡す
