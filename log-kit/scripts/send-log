@@ -27,6 +27,7 @@ import sys
 import time
 import uuid
 from base64 import b64encode
+from html import unescape
 from pathlib import Path
 
 HOME = Path.home()
@@ -245,6 +246,20 @@ def forbidden(event, deny):
     return bool(deny and any(deny.search(t) for t in texts))
 
 
+WRAPPED = re.compile(r"\s*(?:<(?:wake|relay|coordinator-relay|system-note|system-reminder|task-notification)\b|\[SYSTEM NOTIFICATION)")
+SPOKEN = re.compile(
+    r"<message\b[^>]*\bfrom=\"human\"[^>]*>(.*?)</message>|<cited\b[^>]*\bauthor=\"user\"[^>]*>(.*?)</cited>|<note>(.*?)</note>|<summary>(.*?)</summary>",
+    re.S,
+)
+
+
+def headline(text):
+    """一覧や検索に使う冒頭。プロジェクトのスレッドでは依頼が XML に包まれて届くので、人の読む部分だけを取り出す。"""
+    if WRAPPED.match(text):
+        text = "\n".join(unescape(next(filter(None, m), "")).strip() for m in SPOKEN.findall(text))
+    return text.strip()[:PREVIEW]
+
+
 def hide_content(value):
     """秘密を書き込むときの中身を省く。"""
     if isinstance(value, list):
@@ -296,7 +311,7 @@ def build(event, foreign, deny):
         if key in body and deny and any(deny.search(s) for s in strings(body[key])):
             body[key] = "[送らない語を含むため省略]"
 
-    meta = {"kind": kind, "agent": agent, "preview": body.get("text", "")[:PREVIEW]}
+    meta = {"kind": kind, "agent": agent, "preview": headline(body.get("text", ""))}
     if kind == "tool":
         given = body["input"]
         lead = next((given[k] for k in ("description", "file_path", "skill", "query", "url", "command", "prompt")
