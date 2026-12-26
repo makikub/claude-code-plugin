@@ -1,6 +1,6 @@
 {
   "name": "dev-flow",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "PR・git 運用（コミット、PR 作成、スタック PR、PR 見守り、push 時レビュー）",
   "author": {
     "name": "Masaki Kubota"

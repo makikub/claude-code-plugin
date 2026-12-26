@@ -1,6 +1,6 @@
 ---
 name: devin-cli
-description: "Devin CLI（devin コマンド）を非対話モードで呼び出し、質問・調査・コード変更を別のエージェントに委譲する。「Devin CLIで」「devinに投げて」「devinに聞いて」「Devinに任せて」「devin cli」などのトリガーで使用。Devin Cloud（app.devin.ai）のセッション操作や、Copilot（copilot-cli）・Codex（codex-review）の呼び出しは対象外。"
+description: "Devin CLI（devin コマンド）を非対話モードで呼び出し、質問・調査・コード変更を別のエージェントに委譲する。「Devin CLIで」「devinに投げて」「devinに聞いて」「Devinに任せて」「devin cli」などのトリガーで使用。クラウドセッション（CLAUDE_CODE_REMOTE=true）での依頼と Devin Cloud（app.devin.ai）のセッション操作は worker-kit:devin-cloud。Copilot（copilot-cli）・Codex（codex-review）の呼び出しは対象外。"
 ---
 
 # Devin CLI Skill

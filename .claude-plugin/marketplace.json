@@ -19,7 +19,7 @@
     {
       "name": "dev-flow",
       "description": "PR・git 運用（コミット、PR 作成、スタック PR、PR 見守り、push 時レビュー）",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "author": {
         "name": "Masaki Kubota"
       },
@@ -48,8 +48,8 @@
     },
     {
       "name": "worker-kit",
-      "description": "Claude Code を指揮役にして、Codex CLI・Antigravity CLI（agy）・Grok Build CLI（grok、旧 Cursor CLI）へ作業を委譲し、結果を検証する",
-      "version": "0.3.1",
+      "description": "Claude Code を指揮役にして、Codex CLI・Antigravity CLI（agy）・Grok Build CLI（grok、旧 Cursor CLI）と Devin のクラウドへ作業を委譲し、結果を検証する",
+      "version": "0.4.0",
       "author": {
         "name": "Masaki Kubota"
       },

@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Devin のクラウド（API v3）に仕事を渡し、状況と結果を受け取る（標準ライブラリだけで動く）。
+
+利用枠を使う create と send は、--max-acu / --go を付けない限り内容を表示するだけで何も送らない。
+キーは DEVIN_API_KEY があれば送る。無ければ付けずに送り、クラウド環境の
+ネットワークシークレットがプロキシ側で付ける。
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_BASE = "https://api.devin.ai"
+TAG = "claude-code"
+MODES = ["normal", "fast", "fusion", "lite", "ultra", "swe-2-medium", "swe-2-high", "swe-2-max"]
+STOPPED = {"exit", "error", "suspended"}
+
+
+class DevinError(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """転送先にキーを渡さないよう、転送には従わない。"""
+
+    def redirect_request(self, *args):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def base_url():
+    base = os.environ.get("DEVIN_CLOUD_BASE", DEFAULT_BASE)
+    # キーを送る先なので、差し替えはテスト用のローカルだけに限る
+    if base != DEFAULT_BASE and urllib.parse.urlsplit(base).hostname != "127.0.0.1":
+        raise DevinError("DEVIN_CLOUD_BASE は 127.0.0.1 だけ指定できます")
+    return base
+
+
+HINTS = {
+    401: "キーが無いか無効です。Network secrets の登録（ホスト api.devin.ai）と期限を確認してください",
+    403: "キーの役割に権限がないか、環境の設定で api.devin.ai への通信が拒否されています",
+    404: "セッションか組織が見つかりません",
+    429: "回数の上限です。時間をおいてください",
+}
+
+
+def call(method, path, body=None):
+    headers = {"Accept": "application/json", "User-Agent": "worker-kit-devin-cloud"}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    key = os.environ.get("DEVIN_API_KEY")
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(base_url() + path, data=data, headers=headers, method=method)
+    try:
+        with OPENER.open(req, timeout=60) as res:
+            return json.loads(res.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:500]
+        raise DevinError(f"HTTP {e.code}: {HINTS.get(e.code, '')}\n{detail}".rstrip()) from None
+    except (OSError, ValueError) as e:
+        note = ""
+        if method == "POST":
+            note = "\n届いている可能性があります。送り直す前に list か status で確かめてください"
+        raise DevinError(f"通信に失敗しました: {e}{note}") from None
+
+
+def org_id():
+    org = os.environ.get("DEVIN_ORG_ID") or call("GET", "/v3/self").get("org_id")
+    if not org:
+        raise DevinError("組織IDが分かりません。Devin の Settings > Devin API で確認し、DEVIN_ORG_ID に入れてください")
+    return urllib.parse.quote(org, safe="")
+
+
+def session_path(org, sid):
+    # アプリの URL を渡されてもよい
+    sid = sid.rstrip("/").rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+        raise DevinError(f"セッションIDの形が違います: {sid}")
+    if not sid.startswith("devin-"):
+        sid = "devin-" + sid
+    return f"/v3/organizations/{org}/sessions/{sid}"
+
+
+def summary(s):
+    out = {k: s.get(k) for k in ("session_id", "url", "title", "status", "status_detail", "acus_consumed")}
+    out["pull_requests"] = [f"{p.get('pr_url')} ({p.get('pr_state')})" for p in s.get("pull_requests") or []]
+    return out
+
+
+def verdict(s):
+    status, detail = s.get("status"), s.get("status_detail")
+    if detail == "finished" or status == "exit":
+        return "完了"
+    if detail in ("waiting_for_user", "waiting_for_approval"):
+        return "返事待ち"
+    if status in STOPPED:
+        return "停止"
+    return "作業中"
+
+
+def show(obj):
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+
+def read_text(path):
+    text = Path(path).read_text(encoding="utf-8").strip()
+    if not text:
+        raise DevinError(f"中身が空です: {path}")
+    return text
+
+
+def cmd_check(_):
+    me = call("GET", "/v3/self")
+    show({k: me.get(k) for k in ("principal_type", "org_id")})
+
+
+def cmd_create(a):
+    body = {"prompt": read_text(a.prompt_file), "tags": [TAG]}
+    if a.title:
+        body["title"] = a.title
+    if a.repo:
+        body["repos"] = a.repo
+    if a.mode:
+        body["devin_mode"] = a.mode
+    if a.max_acu is None:
+        show(body)
+        print("まだ送っていません。承認をもらってから --max-acu <上限> を付けて実行します", file=sys.stderr)
+        return
+    if a.max_acu < 1:
+        raise DevinError("--max-acu は1以上の整数です")
+    body["max_acu_limit"] = a.max_acu
+    show(summary(call("POST", f"/v3/organizations/{org_id()}/sessions", body)))
+
+
+def cmd_status(a):
+    path = session_path(org_id(), a.session)
+    s = call("GET", path)
+    messages, cursor = [], None
+    while True:
+        query = {"first": 200, **({"after": cursor} if cursor else {})}
+        page = call("GET", f"{path}/messages?{urllib.parse.urlencode(query)}")
+        messages += page.get("items") or []
+        cursor = page.get("end_cursor")
+        if not page.get("has_next_page") or not cursor:
+            break
+    said = [m.get("message", "") for m in messages if m.get("source") == "devin"]
+    show({"verdict": verdict(s), **summary(s), "devin_messages": said if a.all else said[-1:]})
+
+
+def cmd_send(a):
+    text = read_text(a.message_file)
+    if not a.go:
+        print(text)
+        print("まだ送っていません。止まっているセッションも再開し、利用枠を使います。承認後に --go を付けます", file=sys.stderr)
+        return
+    show(summary(call("POST", session_path(org_id(), a.session) + "/messages", {"message": text})))
+
+
+def cmd_list(_):
+    query = urllib.parse.urlencode({"first": 20, "tags": TAG})
+    page = call("GET", f"/v3/organizations/{org_id()}/sessions?{query}")
+    show([{"verdict": verdict(s), **summary(s)} for s in page.get("items") or []])
+
+
+def cmd_stop(a):
+    show(summary(call("DELETE", session_path(org_id(), a.session))))
+
+
+def main():
+    p = argparse.ArgumentParser(description="Devin のクラウドに仕事を渡す")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check", help="キーと組織IDの確認。利用枠は使わない").set_defaults(run=cmd_check)
+    c = sub.add_parser("create", help="仕事を渡す")
+    c.add_argument("--prompt-file", required=True)
+    c.add_argument("--title")
+    c.add_argument("--repo", action="append", help="owner/name。複数可")
+    c.add_argument("--mode", choices=MODES)
+    c.add_argument("--max-acu", type=int, help="利用量の上限（ACU）。付けたときだけ送る")
+    c.set_defaults(run=cmd_create)
+    s = sub.add_parser("status", help="状況と最後の報告")
+    s.add_argument("session")
+    s.add_argument("--all", action="store_true", help="Devin の発言をすべて出す")
+    s.set_defaults(run=cmd_status)
+    m = sub.add_parser("send", help="返事や追加の指示を送る")
+    m.add_argument("session")
+    m.add_argument("--message-file", required=True)
+    m.add_argument("--go", action="store_true")
+    m.set_defaults(run=cmd_send)
+    sub.add_parser("list", help="このスクリプトから渡した仕事の一覧").set_defaults(run=cmd_list)
+    t = sub.add_parser("stop", help="終了する。再開はできない")
+    t.add_argument("session")
+    t.set_defaults(run=cmd_stop)
+    a = p.parse_args()
+    try:
+        a.run(a)
+    except (DevinError, OSError) as e:
+        print(f"devin-cloud: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
