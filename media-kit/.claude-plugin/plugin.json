@@ -1,7 +1,7 @@
 {
   "name": "media-kit",
-  "version": "0.1.0",
-  "description": "Gemini API で画像と動画を生成する。実行前に概算額を出し、上限額を渡したときだけ生成する",
+  "version": "0.2.0",
+  "description": "画像と動画を生成する。ゴールとガードレールを決め、Kling・Gemini などからモデルを選び、見積もりの承認後に生成する",
   "author": {
     "name": "Masaki Kubota"
   },
