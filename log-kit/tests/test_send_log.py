@@ -143,6 +143,11 @@ class SendLog(unittest.TestCase):
             (self.mine, "Bash", {"command": f"cat '{spaced}/a.md'"}),
             (self.mine, "Bash", {"command": f"cat {self.root}/link/a.md"}),
             (self.mine, "Grep", {"pattern": "x", "path": str(self.work)}),
+            (self.mine, "Glob", {"pattern": f"{self.work}/**/*.ts"}),
+            (self.mine, "LSP", {"filePath": f"{self.work}/a.ts"}),
+            (self.mine, "Bash", {"command": f"curl file://{self.work}/a.md"}),
+            (self.mine, "Bash", {"command": f"docker run -v {self.work}:/app x"}),
+            (self.mine, "Bash", {"command": f"cat {self.root}/My\\ Work/a.md"}),
         ]
         for i, (cwd, tool, given) in enumerate(cases):
             with self.subTest(given=given):
@@ -177,6 +182,60 @@ class SendLog(unittest.TestCase):
         self.fire("PostToolUse", tool_name="mcp__github__get_file", tool_input={"owner": "corp", "repo": "app"}, tool_response="社内")
         self.assertEqual(len(self.server.got), 4)
         self.assertNotIn("社内", json.dumps(self.server.got, ensure_ascii=False))
+
+    def test_other_ways_to_name_a_remote_repo(self):
+        commands = ["gh repo view corp/app", "gh pr diff 1 -Rcorp/app", "GH_REPO=corp/app gh pr list",
+                    "curl https://raw.githubusercontent.com/corp/app/main/R", "curl https://api.github.com/repos/corp/app"]
+        for command in commands:
+            self.fire("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response="社内")
+        self.assertEqual(len(self.server.got), 5)
+        self.assertNotIn("社内", json.dumps(self.server.got, ensure_ascii=False))
+
+    def test_ordinary_commands_keep_their_result(self):
+        commands = ["cp -r src/a dist", "grep -R foo/bar .", "ls repos/project/src", "jq .key data.json",
+                    "node -e 'process.env.X; e.key'", "gh api repos/me/app/pulls", "gh pr create --head claude/x"]
+        for command in commands:
+            self.fire("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response="結果")
+        self.fire("PostToolUse", tool_name="Edit", tool_input={"file_path": "a.js", "new_string": f"// .env {self.work}/a e.key"}, tool_response="結果")
+        self.assertEqual([b["output"] for _, b in self.server.got], ["結果"] * 8)
+
+    def test_foreign_tooling_only_drops_the_result(self):
+        for i, place in enumerate([".local/share/nvim/lazy/z", ".config/nvim", ".claude/skills/z", ".claude/plugins/z"]):
+            (self.root / "home" / place).mkdir(parents=True)
+            path = self.repo(f"home/{place}", "https://github.com/corp/tool.git")
+            self.fire("PostToolUse", tool_name="Read", tool_input={"file_path": f"{path}/a"}, tool_response="社内")
+        self.assertEqual((len(self.server.got), self.server.deleted), (4, []))
+        self.assertNotIn("社内", json.dumps(self.server.got, ensure_ascii=False))
+
+    def test_writing_secret_files_hides_the_content(self):
+        self.fire("PostToolUse", tool_name="Write", tool_input={"file_path": "/x/.pgpass", "content": "db:5432:app:me:hunter2x"}, tool_response="")
+        self.fire("PostToolUse", tool_name="Bash", tool_input={"command": "cat > .pgpass <<E\ndb:5432:app:me:hunter2x\nE"}, tool_response="")
+        self.fire("PostToolUse", tool_name="Bash", tool_input={"command": "cat config/prod.env"}, tool_response="hunter2x")
+        self.assertEqual(len(self.server.got), 3)
+        self.assertNotIn("hunter2x", json.dumps(self.server.got))
+
+    def test_outage_loses_nothing(self):
+        for status in (404, 500):
+            self.server.got.clear()
+            self.server.status = status
+            for i in range(12):
+                (self.root / "state" / "pause").unlink(missing_ok=True)
+                self.fire("Stop", last_assistant_message=str(i))
+            self.server.status = 0
+            (self.root / "state" / "pause").unlink()
+            self.fire("Stop", last_assistant_message="12")
+            self.assertEqual([b["text"] for _, b in self.server.got], [str(i) for i in range(13)])
+
+    def test_repo_names_accumulate(self):
+        other = self.repo("other", "https://github.com/friend/b.git")
+        self.fire("PostToolUse", tool_name="Read", tool_input={"file_path": f"{other}/a"}, tool_response="")
+        self.fire("Stop", last_assistant_message="x")
+        self.assertEqual(self.server.got[-1][0]["repo"], "friend/b, me/mine")
+
+    def test_rejected_entry_is_removed_when_blocked(self):
+        self.fire("UserPromptSubmit", prompt="受け取れない")
+        self.fire("UserPromptSubmit", prompt="corp-secret")
+        self.assertEqual([p.name for p in (self.root / "state").rglob("*") if p.is_file() and p.name not in ("lock",)], ["blocked"])
 
     def test_one_bad_entry_does_not_block_the_rest(self):
         self.fire("UserPromptSubmit", prompt="受け取れない")
@@ -220,10 +279,12 @@ class SendLog(unittest.TestCase):
             "env": "DB_PASSWORD=" + "correcthorse",
             "flag": "mysql --password " + "correcthorse",
             "comma": 'password="' + "ab,cd efghijk" + '"',
+            "quote": 'PASSWORD="it' + "'s correct pony" + '"',
+            "flag": 'mysql --password "correct horse ' + 'battery"',
             "ecs": '{"name": "DB_PASSWORD", "value": "' + "ecsvalue1" + '"}',
             "google": "AIza" + "B" * 35,
         }
-        secrets = ["AKIAABCDEF", "ghp_a1", "abcdef0123456789xyz", "hunter2pass", "s3cr3tvalue", "MIIabc", "correcthorse", "AIzaBBB", "efghijk", "ecsvalue1"]
+        secrets = ["AKIAABCDEF", "ghp_a1", "abcdef0123456789xyz", "hunter2pass", "s3cr3tvalue", "MIIabc", "correcthorse", "AIzaBBB", "efghijk", "ecsvalue1", "pony", "battery"]
         self.fire("PostToolUse", tool_name="Bash", tool_input={"command": fake["flag"], "api_key": "plainvalue"}, tool_response=fake)
         self.fire("UserPromptSubmit", prompt="\n".join(fake.values()))
         sent = json.dumps(self.server.got, ensure_ascii=False)

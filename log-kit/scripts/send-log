@@ -53,11 +53,11 @@ SECRETS = [
         r"(?i)((?:name|key)[\\\"']*\s*:\s*[\\\"']+[\w.-]{0,60}?(?:secret|token|passw|api[_-]?key|access[_-]?key|private[_-]?key|credential)"
         r"[\w.-]{0,60}[\\\"']+\s*,\s*[\\\"']*value[\\\"']*\s*:\s*[\\\"']+)[^\"\\]+"
     ), r"\1[伏せた鍵]"),
-    # NAME="値"（値に空白や記号が入る）
+    # NAME="値"、--password "値"（値に空白や記号が入る）
     (re.compile(
         r"(?i)((?<![\w-])[\w-]{0,60}?(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential)[\w-]{0,60}"
-        r"[\"']?\s*[=:]\s*([\"']))(?!\[伏せた)[^\"'\n]{6,}(\2)"
-    ), r"\1[伏せた鍵]\3"),
+        r"(?:[\"']?\s*[=:]\s*|\s+))(?:\"(?!\[伏せた)[^\"\n]{6,}\"|'(?!\[伏せた)[^'\n]{6,}')"
+    ), r'\1"[伏せた鍵]"'),
     # NAME=値、"name": "値"、--password 値
     (re.compile(
         r"(?i)((?<![\w-])[\w-]{0,60}?(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential)[\w-]{0,60}"
@@ -65,19 +65,30 @@ SECRETS = [
         r"(?!\[伏せた|\$|null\b|true\b|false\b|undefined\b)[^\s\"'\\]{6,}"
     ), r"\1[伏せた鍵]"),
 ]
-ENV_LINE = re.compile(r"(?m)^(\s*(?:\d+[\t→])?\s*(?:export\s+)?[A-Za-z_]\w*=).+$")
-ENV_FILE = re.compile(r"(?:^|[/\s\"'])\.(?:env|envrc|dev\.vars|netrc|npmrc|pgpass)\b|\.aws/credentials|\.(?:pem|p8|p12|key)\b")
+ENV_LINE = re.compile(r"(?m)^([ \t]*(?:\d+[\t→])?[ \t]*(?:export\s+)?[A-Za-z_]\w*=).+$")
+ENV_FILE = re.compile(
+    r"(?:^|[/\s\"'=:])(?:(?!process\.|import\.)[\w-]*\.env|\.(?:envrc|dev\.vars|netrc|npmrc|pgpass))\b|\.aws/credentials"
+)
+KEY_FILE = re.compile(r"\.(?:pem|p8|p12|key)$")
 
 # 結果を送ってよい MCP サーバー。ほかは仕事のデータが混ざっても見分けられないので、入力も結果も送らない
 SAFE_MCP = re.compile(r"^mcp__(?:plugin_)?(?:hearthbot|memory|cloudflare|suno|playwright)", re.I)
 
-PATH_KEYS = {"file_path", "notebook_path", "path", "cwd", "directory"}
-TOKEN = re.compile(r"[^\s\"'`;|&<>()$*=,]+")
+# 書き込む中身や文章。触れていないパスやリポジトリの名前も出るので、判定には使わない
+CONTENT_KEYS = {"content", "new_string", "old_string", "new_source", "prompt", "text", "description"}
+TOKEN = re.compile(r"(?:\\[ ()&']|[^\s\"'`;|&<>()$*=,:])+")
 QUOTED = re.compile(r"\"([^\"\n]{1,500})\"|'([^'\n]{1,500})'")
-REMOTE_NAME = re.compile(r"(?:github\.com[:/]|\brepos/|(?:-R|--repo)[ =][\"']?(?:github\.com/)?)([\w.-]+)/[\w.-]+", re.I)
-# 仕事の対象ではない、道具のリポジトリ
+GITHUB_URL = re.compile(r"(?i:api\.github\.com/repos/|github(?:usercontent)?\.com[:/])([\w.-]+)/[\w.-]+")
+GH_COMMAND = re.compile(r"\bgh\b|\bGH_REPO=")
+GH_REPO = re.compile(
+    r"(?:\brepos/|(?<!\S)-R[ =]?|--repo[ =]|\bGH_REPO=|\bgh repo [a-z-]+ (?:-\S+ )*)[\"']?([\w.-]+)/[\w.-]+"
+)
+# 仕事の対象ではない、道具のリポジトリ。持ち主が違ってもセッションは止めず、結果だけを省く
 TOOLING = [Path(p) for p in ("/opt", "/usr", "/home/linuxbrew")] + [
-    HOME / p for p in (".claude/plugins", ".oh-my-zsh", ".nvm", ".pyenv", ".rbenv", ".asdf", ".tmux", ".zsh", ".vim", ".cache")
+    HOME / p for p in (
+        ".claude/plugins", ".claude/skills", ".local/share", ".config", ".cache",
+        ".oh-my-zsh", ".nvm", ".pyenv", ".rbenv", ".asdf", ".tmux", ".zsh", ".vim",
+    )
 ]
 TEMP = [Path(p).resolve() for p in ("/tmp", "/var/folders", os.environ.get("TMPDIR") or "/tmp")]
 
@@ -176,55 +187,56 @@ def walk(value, key=None):
         yield key, value
 
 
-def seen_paths(event, cwd):
-    for key, text in walk(event.get("tool_input")):
-        if key in PATH_KEYS:
-            yield text
-            continue
-        # ファイルの中身や文章には、触れていないパスも出る。見るのはコマンドだけにする
-        if key not in ("command", "cmd", "code", "script"):
-            continue
+def looked_at(event):
+    """ツールへの入力のうち、どこを見るかを表す文字列。"""
+    return [(k, v) for k, v in walk(event.get("tool_input")) if k not in CONTENT_KEYS]
+
+
+def seen_paths(event):
+    for _, text in looked_at(event):
         text = re.sub(r"\$\{?HOME\b\}?", str(HOME), text)
+        yield text
         yield from (a or b for a, b in QUOTED.findall(text))
-        yield from TOKEN.findall(text)
+        yield from (re.sub(r"\\(.)", r"\1", t) for t in TOKEN.findall(text))
 
 
 def seen_repos(event):
-    """この出来事が触れたリポジトリ。{名前: 持ち主}。判定できないものは持ち主が None。"""
+    """この出来事が触れたリポジトリ {名前: 持ち主} と、同じ形の道具のリポジトリ。判定できない持ち主は None。"""
     cwd = Path(event.get("cwd") or ".")
     roots = {repo_root(cwd)}
     if os.environ.get("CLAUDE_CODE_REMOTE") == "true" and cwd.is_dir():
         # クラウドでは複数のリポジトリが作業フォルダの直下に並ぶ
         roots |= {p.parent.resolve() for p in cwd.glob("*/.git")}
-    for raw in set(seen_paths(event, cwd)):
+    for raw in set(seen_paths(event)):
         try:
             path = Path(os.path.expanduser(raw))
             path = path if path.is_absolute() else cwd / path
             # 裸の単語はパスとは限らないので、実在するものだけを見る
-            root = repo_root(path) if "/" in raw or path.exists() else None
+            roots.add(repo_root(path) if "/" in raw or path.exists() else None)
         except (OSError, ValueError, RuntimeError):
             continue
-        if root and not inside(root, TOOLING):
-            roots.add(root)
-    found = {}
+    found, tools = {}, {}
     for root in roots - {None}:
         owners = owners_of(root)
         # 一時フォルダに作った検証用のリポジトリは、remote が無くても作業を止めない
         if not owners and not inside(root, TEMP):
             owners = {root.name: None}
-        found.update(owners)
-    return found
+        (tools if inside(root, TOOLING) else found).update(owners)
+    return found, tools
 
 
 def names_other_repo(event, owners):
     """手元に無い、許可していないリポジトリを名指ししているか。"""
-    for key, text in walk(event.get("tool_input")):
-        if key == "owner" and text.lower() not in owners:
-            return True
-        if key in ("command", "url", "repo", "repository", "cmd", "code"):
-            if any(o.lower() not in owners for o in REMOTE_NAME.findall(text)):
-                return True
-    return False
+    named = []
+    for key, text in looked_at(event):
+        if key == "owner":
+            named.append(text)
+        elif key in ("repo", "repository") and "/" in text:
+            named += re.findall(r"([\w.-]+)/[\w.-]+$", text)
+        named += GITHUB_URL.findall(text)
+        if GH_COMMAND.search(text):
+            named += GH_REPO.findall(text)
+    return any(o.lower() not in owners for o in named)
 
 
 def forbidden(event, deny):
@@ -233,7 +245,19 @@ def forbidden(event, deny):
     return bool(deny and any(deny.search(t) for t in texts))
 
 
-def build(event, owners, deny):
+def hide_content(value):
+    """秘密を書き込むときの中身を省く。"""
+    if isinstance(value, list):
+        return [hide_content(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    hidden = {k: "[省略]" if k in CONTENT_KEYS else hide_content(v) for k, v in value.items()}
+    if isinstance(hidden.get("command"), str):
+        hidden["command"] = re.sub(r"\n.*", "\n[省略]", hidden["command"], flags=re.S)
+    return hidden
+
+
+def build(event, foreign, deny):
     """(meta, 本文) を返す。記録しない出来事なら None。"""
     name = event.get("hook_event_name")
     agent = event.get("agent_type") if event.get("agent_id") else None
@@ -247,7 +271,7 @@ def build(event, owners, deny):
         kind, body = "compact", {"text": event.get("compact_summary") or ""}
     elif name in ("PostToolUse", "PostToolUseFailure"):
         tool, given = event.get("tool_name") or "", event.get("tool_input") or {}
-        if tool.endswith("__post_message") and isinstance(given.get("text"), str):
+        if tool == "mcp__hearthbot__post_message" and isinstance(given.get("text"), str):
             # プロジェクトのスレッドでは、利用者への返事がこのツールの入力になる
             kind, body = "reply", {"text": given["text"]}
         else:
@@ -255,7 +279,7 @@ def build(event, owners, deny):
             result = event.get("error") if name == "PostToolUseFailure" else event.get("tool_response")
             if tool.startswith("mcp__") and not SAFE_MCP.search(tool):
                 given, result = {}, "[外部サービスの内容は送らない]"
-            elif names_other_repo(event, owners):
+            elif foreign:
                 result = "[対象外のリポジトリの結果は送らない]"
             body = {"input": given, "output": result}
     else:
@@ -263,9 +287,10 @@ def build(event, owners, deny):
     if kind != "tool" and not body["text"].strip():
         return None
 
-    env_file = kind == "tool" and any(ENV_FILE.search(s) for s in strings(body["input"]))
+    env_file = kind == "tool" and any(ENV_FILE.search(v) or KEY_FILE.search(v) and k != "command" for k, v in looked_at(event))
     body = clean(body, env_file)
     if env_file:
+        body["input"] = hide_content(body["input"])
         body["output"] = "[秘密を含みうるファイルなので省略]"
     for key in ("text", "output"):
         if key in body and deny and any(deny.search(s) for s in strings(body[key])):
@@ -307,12 +332,8 @@ def drop(entry):
 
 
 def set_aside(entry):
-    """何度送っても受け取られない1件で、後ろが詰まらないようによける。"""
-    folder = STATE / "rejected"
-    folder.mkdir(exist_ok=True)
-    for suffix in (".gz", ".meta"):
-        entry.with_suffix(suffix).rename(folder / entry.with_suffix(suffix).name)
-    drop(entry)
+    """受け取られない1件で後ろが詰まらないよう、送る対象から外して手元に残す。"""
+    entry.rename(entry.with_suffix(".rejected"))
 
 
 def flush(url):
@@ -320,21 +341,24 @@ def flush(url):
     pause = STATE / "pause"
     with open(STATE / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        blocked = [m for m in STATE.glob("*/blocked") if m.read_text() != "done"]
+        blocked = list(STATE.glob("*/blocked"))
         for mark in blocked:
             for f in mark.parent.iterdir():
-                if f != mark:
-                    f.unlink()
+                # .part は書いている途中。書き終えたフックが、このあと自分で消す
+                if f != mark and f.suffix != ".part":
+                    f.unlink(missing_ok=True)
         if pause.exists() and time.time() - pause.stat().st_mtime < RETRY_WAIT:
             return
         auth = token()
         for mark in blocked:
-            if request(f"{url}/v1/session/{mark.parent.name}", auth, "DELETE") != 200:
-                return pause.touch()
-            mark.write_text("done")
-        for f in sorted(STATE.glob("*/*.gz"), key=lambda p: p.name):
-            if f.parent.name == "rejected":
+            if mark.read_text() == "done":
                 continue
+            if request(f"{url}/v1/session/{mark.parent.name}", auth, "DELETE") == 200:
+                mark.write_text("done")
+            else:
+                pause.touch()
+        failed, sent = [], False
+        for f in sorted(STATE.glob("*/*.gz"), key=lambda p: p.name):
             if time.time() - f.stat().st_mtime > KEEP_PENDING:
                 drop(f)
                 continue
@@ -345,15 +369,22 @@ def flush(url):
             status = request(f"{url}/v1/entry", auth, "POST", headers, f)
             if status == 200:
                 drop(f)
-            elif 400 <= status < 500 and status not in (401, 403, 408, 429):
+                sent = True
+            elif status in (400, 413, 431):
                 set_aside(f)
             else:
-                if status >= 500:
-                    tries = f.with_suffix(".tries")
-                    tries.write_text(str(int(tries.read_text()) + 1 if tries.exists() else 1))
-                    if int(tries.read_text()) >= MAX_TRIES:
-                        set_aside(f)
-                return pause.touch()
+                pause.touch()
+                failed.append(f)
+                # 1件だけの問題か保存先の不調かを、後ろの数件で見分ける
+                if status < 500 or len(failed) == 3:
+                    break
+        # ほかが届いているのに失敗し続けるものだけを外す
+        for f in failed if sent else []:
+            tries = f.with_suffix(".tries")
+            count = int(tries.read_text()) + 1 if tries.exists() else 1
+            tries.write_text(str(count))
+            if count >= MAX_TRIES:
+                set_aside(f)
 
 
 def main():
@@ -373,21 +404,26 @@ def main():
     if (folder / "blocked").exists():
         return flush(url)
 
-    repos = seen_repos(event)
+    repos, tools = seen_repos(event)
     if forbidden(event, deny) or any(o not in owners for o in repos.values()):
         (folder / "blocked").write_text("")
         return flush(url)
-    if repos:
-        (folder / "allowed").touch()
+    allowed = folder / "allowed"
+    known = set(allowed.read_text().split("\n")) if allowed.exists() else set()
+    if set(repos) - known or not known:
+        known |= set(repos)
+        if known:
+            allowed.write_text("\n".join(sorted(known)))
 
-    built = build(event, owners, deny)
+    foreign = any(o not in owners for o in tools.values()) or names_other_repo(event, owners)
+    built = build(event, foreign, deny)
     if built:
         meta, body = built
         now = time.time_ns() // 1_000_000
         meta.update(
             session=session, id=f"{now}-{uuid.uuid4().hex[:8]}", ts=now,
             device="cloud" if remote else os.environ.get("HARNESS_LOG_DEVICE") or socket.gethostname().split(".")[0],
-            repo=", ".join(sorted(repos)) or None,
+            repo=", ".join(sorted(known)) or None,
         )
         target = folder / f"{meta['id']}.gz"
         target.with_suffix(".meta").write_text(b64encode(json.dumps(meta, ensure_ascii=False).encode("utf-8", "replace")).decode())
