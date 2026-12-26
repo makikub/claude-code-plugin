@@ -17,6 +17,8 @@ argument-hint: "[--base <trunk>] [--dry-run] [--draft]"
 
 ## 前提
 
+> クラウド（`CLAUDE_CODE_REMOTE=true`）では `gh stack` と `gh pr` が使えない。先に `${CLAUDE_PLUGIN_ROOT}/references/cloud.md` を読み、該当する手順を読み替える。
+
 - `gh extension install github/gh-stack`（未導入なら**ユーザーに確認してから**入れる。環境変更のため）
 - `gh stack --version` で確認。本スキルは v0.1.0 の実挙動に基づく
 
