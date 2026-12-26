@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: "Claude Code を指揮役にして、作業を Codex CLI（codex）、Antigravity CLI（agy、Gemini）、Grok Build CLI（grok、旧 Cursor CLI）へ非対話で渡し、結果と差分を検証して取り込む。「Codexに任せて」「Geminiに投げて」「Grokに」「Cursorに」「agyで」「ワーカーに委譲」「別モデルにやらせて」「delegate」などのトリガーで使用。Devin（dev-flow:devin-cli）と Copilot（work-kit:copilot-cli）の呼び出しは対象外。"
+description: "Claude Code を指揮役にして、作業を Codex CLI（codex）、Antigravity CLI（agy、Gemini）、Grok Build CLI（grok、旧 Cursor CLI）へ非対話で渡し、結果と差分を検証して取り込む。「Codexに任せて」「Geminiに投げて」「Grokに」「Cursorに」「agyで」「ワーカーに委譲」「別モデルにやらせて」「delegate」などのトリガーで使用。Devin（クラウドは worker-kit:devin-cloud、手元の CLI は dev-flow:devin-cli）と Copilot（work-kit:copilot-cli）の呼び出しは対象外。"
 ---
 
 # delegate
