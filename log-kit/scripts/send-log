@@ -6,7 +6,7 @@
 
 送るかどうかはセッション単位で決める。
   - 許可した持ち主のリポジトリが見つかるまでは送らず、手元に置いておく
-  - 許可していないリポジトリか、送らない語が見つかったら、以後は送らず、送った分も消す
+  - 許可していないか判定できないリポジトリに触れるか、送らない語が見つかったら、以後は送らず、送った分も消す
 
 環境変数（URL と OWNERS のどちらかが無ければ何もしない）:
   HARNESS_LOG_URL     保存先
@@ -32,7 +32,9 @@ from pathlib import Path
 HOME = Path.home()
 STATE = Path(os.environ.get("HARNESS_LOG_STATE") or HOME / ".claude" / "harness-log")
 KEEP_PENDING = 14 * 86400
-PREVIEW = 4000
+PREVIEW = 2000
+RETRY_WAIT = 60
+MAX_TRIES = 10
 
 SECRETS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "[伏せた秘密鍵]"),
@@ -46,20 +48,38 @@ SECRETS = [
     ), "[伏せた鍵]"),
     (re.compile(r"(?i)\b(bearer|basic)(\s+)[\w.~+/=-]{12,}"), r"\1\2[伏せた鍵]"),
     (re.compile(r"(\b[a-z][a-z0-9+.-]{0,20}://[^\s:/@\"']{1,200}:)[^\s@/\"']{1,500}(@)", re.I), r"\1[伏せた鍵]\2"),
+    # {"name": "DB_PASSWORD", "value": "値"}
+    (re.compile(
+        r"(?i)((?:name|key)[\\\"']*\s*:\s*[\\\"']+[\w.-]{0,60}?(?:secret|token|passw|api[_-]?key|access[_-]?key|private[_-]?key|credential)"
+        r"[\w.-]{0,60}[\\\"']+\s*,\s*[\\\"']*value[\\\"']*\s*:\s*[\\\"']+)[^\"\\]+"
+    ), r"\1[伏せた鍵]"),
+    # NAME="値"（値に空白や記号が入る）
+    (re.compile(
+        r"(?i)((?<![\w-])[\w-]{0,60}?(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential)[\w-]{0,60}"
+        r"[\"']?\s*[=:]\s*([\"']))(?!\[伏せた)[^\"'\n]{6,}(\2)"
+    ), r"\1[伏せた鍵]\3"),
     # NAME=値、"name": "値"、--password 値
     (re.compile(
         r"(?i)((?<![\w-])[\w-]{0,60}?(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential)[\w-]{0,60}"
         r"[\\\"']*\s*[=:]\s*[\\\"']*|--(?:password|token|secret|api-key)[ =][\"']?)"
-        r"(?!\[伏せた|\$|null\b|true\b|false\b|undefined\b)[^\s\"',;\\]{6,}"
+        r"(?!\[伏せた|\$|null\b|true\b|false\b|undefined\b)[^\s\"'\\]{6,}"
     ), r"\1[伏せた鍵]"),
 ]
 ENV_LINE = re.compile(r"(?m)^(\s*(?:\d+[\t→])?\s*(?:export\s+)?[A-Za-z_]\w*=).+$")
 ENV_FILE = re.compile(r"(?:^|[/\s\"'])\.(?:env|envrc|dev\.vars|netrc|npmrc|pgpass)\b|\.aws/credentials|\.(?:pem|p8|p12|key)\b")
 
-# 仕事のデータが混ざり、出どころを見分けられないので、結果の本文を送らない
-OUTSIDE = re.compile(r"slack|gmail|google|calendar|drive|linear|notion|atlassian|jira|confluence|figma|salesforce|hubspot", re.I)
+# 結果を送ってよい MCP サーバー。ほかは仕事のデータが混ざっても見分けられないので、入力も結果も送らない
+SAFE_MCP = re.compile(r"^mcp__(?:plugin_)?(?:hearthbot|memory|cloudflare|suno|playwright)", re.I)
 
-PATH = re.compile(r"(?:(?<=[\s\"'=:(])|^)(~?/[^\s\"'`;|&<>()$*]+|\.\./[^\s\"'`;|&<>()$*]+)")
+PATH_KEYS = {"file_path", "notebook_path", "path", "cwd", "directory"}
+TOKEN = re.compile(r"[^\s\"'`;|&<>()$*=,]+")
+QUOTED = re.compile(r"\"([^\"\n]{1,500})\"|'([^'\n]{1,500})'")
+REMOTE_NAME = re.compile(r"(?:github\.com[:/]|\brepos/|(?:-R|--repo)[ =][\"']?(?:github\.com/)?)([\w.-]+)/[\w.-]+", re.I)
+# 仕事の対象ではない、道具のリポジトリ
+TOOLING = [Path(p) for p in ("/opt", "/usr", "/home/linuxbrew")] + [
+    HOME / p for p in (".claude/plugins", ".oh-my-zsh", ".nvm", ".pyenv", ".rbenv", ".asdf", ".tmux", ".zsh", ".vim", ".cache")
+]
+TEMP = [Path(p).resolve() for p in ("/tmp", "/var/folders", os.environ.get("TMPDIR") or "/tmp")]
 
 
 def mask(text, env_file=False):
@@ -105,40 +125,106 @@ def repo_root(path):
     return None
 
 
+def owner_of_url(url):
+    """GitHub の owner/repo なら (名前, 持ち主)。ほかのホストや読めない形は None。"""
+    m = re.fullmatch(r"(?:https?|ssh|git)://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.+?)/?", url) or re.fullmatch(r"(?:[^@/]+@)?([^/:]+):(.+?)/?", url)
+    if not m:
+        return None
+    host, path = m[1].lower(), re.sub(r"\.git$", "", m[2])
+    # ドットの無い github… は ~/.ssh/config の別名
+    if host not in ("github.com", "ssh.github.com") and not re.fullmatch(r"github[\w-]*", host):
+        return None
+    m = re.fullmatch(r"([\w.-]+)/([\w.-]+)", path)
+    return m and (f"{m[1]}/{m[2]}", m[1].lower())
+
+
 def owners_of(root):
-    out = subprocess.run(["git", "-C", str(root), "remote", "-v"], capture_output=True, text=True, timeout=10).stdout
+    """{名前: 持ち主}。判定できなければ持ち主は None。remote が1つも無ければ空。
+
+    git を呼ぶと所有者の違いなどで失敗しうるので、設定ファイルを直接読む。
+    """
+    try:
+        folder = root / ".git"
+        if folder.is_file():
+            folder = (root / folder.read_text().split("gitdir:", 1)[1].strip()).resolve()
+        if (folder / "commondir").exists():
+            folder = (folder / (folder / "commondir").read_text().strip()).resolve()
+        config = (folder / "config").read_text(errors="replace")
+    except (OSError, IndexError):
+        return {root.name: None}
     found = {}
-    for line in out.splitlines():
-        m = re.search(r"[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?\s", line.split("\t", 1)[-1] + " ")
-        if m:
-            found[f"{m[1]}/{m[2]}"] = m[1].lower()
+    for section, body in re.findall(r"(?m)^\s*\[([^\]\n]+)\]([^\[]*)", config):
+        if section.startswith("remote "):
+            for url in re.findall(r"(?m)^\s*(?:push)?url\s*=\s*(\S+)", body):
+                name, owner = owner_of_url(url.strip("\"")) or (root.name, None)
+                found[name] = owner
     return found
 
 
-def is_tooling(root):
-    """Homebrew やシェルのプラグインなど、仕事の対象ではない道具のリポジトリ。"""
-    if any(Path(p) in [root, *root.parents] for p in ("/opt", "/usr", "/home/linuxbrew")):
-        return True
-    return HOME in root.parents and any(part.startswith(".") for part in root.relative_to(HOME).parts)
+def inside(path, folders):
+    return any(f in [path, *path.parents] for f in folders)
+
+
+def walk(value, key=None):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from walk(v, k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from walk(v, key)
+    elif isinstance(value, str):
+        yield key, value
+
+
+def seen_paths(event, cwd):
+    for key, text in walk(event.get("tool_input")):
+        if key in PATH_KEYS:
+            yield text
+            continue
+        # ファイルの中身や文章には、触れていないパスも出る。見るのはコマンドだけにする
+        if key not in ("command", "cmd", "code", "script"):
+            continue
+        text = re.sub(r"\$\{?HOME\b\}?", str(HOME), text)
+        yield from (a or b for a, b in QUOTED.findall(text))
+        yield from TOKEN.findall(text)
 
 
 def seen_repos(event):
-    """この出来事が触れたリポジトリ。{名前: 持ち主}。remote の無いものは判定に使えないので含めない。"""
+    """この出来事が触れたリポジトリ。{名前: 持ち主}。判定できないものは持ち主が None。"""
     cwd = Path(event.get("cwd") or ".")
     roots = {repo_root(cwd)}
     if os.environ.get("CLAUDE_CODE_REMOTE") == "true" and cwd.is_dir():
         # クラウドでは複数のリポジトリが作業フォルダの直下に並ぶ
         roots |= {p.parent.resolve() for p in cwd.glob("*/.git")}
-    for text in strings(event.get("tool_input")):
-        for raw in PATH.findall(text[:20000])[:200]:
+    for raw in set(seen_paths(event, cwd)):
+        try:
             path = Path(os.path.expanduser(raw))
-            root = repo_root(path if path.is_absolute() else cwd / path)
-            if root and not is_tooling(root):
-                roots.add(root)
+            path = path if path.is_absolute() else cwd / path
+            # 裸の単語はパスとは限らないので、実在するものだけを見る
+            root = repo_root(path) if "/" in raw or path.exists() else None
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if root and not inside(root, TOOLING):
+            roots.add(root)
     found = {}
     for root in roots - {None}:
-        found.update(owners_of(root))
+        owners = owners_of(root)
+        # 一時フォルダに作った検証用のリポジトリは、remote が無くても作業を止めない
+        if not owners and not inside(root, TEMP):
+            owners = {root.name: None}
+        found.update(owners)
     return found
+
+
+def names_other_repo(event, owners):
+    """手元に無い、許可していないリポジトリを名指ししているか。"""
+    for key, text in walk(event.get("tool_input")):
+        if key == "owner" and text.lower() not in owners:
+            return True
+        if key in ("command", "url", "repo", "repository", "cmd", "code"):
+            if any(o.lower() not in owners for o in REMOTE_NAME.findall(text)):
+                return True
+    return False
 
 
 def forbidden(event, deny):
@@ -147,7 +233,7 @@ def forbidden(event, deny):
     return bool(deny and any(deny.search(t) for t in texts))
 
 
-def build(event, deny):
+def build(event, owners, deny):
     """(meta, 本文) を返す。記録しない出来事なら None。"""
     name = event.get("hook_event_name")
     agent = event.get("agent_type") if event.get("agent_id") else None
@@ -167,8 +253,10 @@ def build(event, deny):
         else:
             kind = "tool"
             result = event.get("error") if name == "PostToolUseFailure" else event.get("tool_response")
-            if tool.startswith("mcp__") and OUTSIDE.search(tool):
-                result = "[外部サービスの結果は送らない]"
+            if tool.startswith("mcp__") and not SAFE_MCP.search(tool):
+                given, result = {}, "[外部サービスの内容は送らない]"
+            elif names_other_repo(event, owners):
+                result = "[対象外のリポジトリの結果は送らない]"
             body = {"input": given, "output": result}
     else:
         return None
@@ -177,6 +265,8 @@ def build(event, deny):
 
     env_file = kind == "tool" and any(ENV_FILE.search(s) for s in strings(body["input"]))
     body = clean(body, env_file)
+    if env_file:
+        body["output"] = "[秘密を含みうるファイルなので省略]"
     for key in ("text", "output"):
         if key in body and deny and any(deny.search(s) for s in strings(body[key])):
             body[key] = "[送らない語を含むため省略]"
@@ -198,39 +288,72 @@ def token():
 
 
 def request(url, auth, method, headers=(), data=None):
+    """HTTP の状態を返す。つながらなければ 0。"""
     # トークンを引数に出さないよう、設定は標準入力で渡す
-    lines = [f'url = "{url}"', f'request = "{method}"', "silent", "fail", "max-time = 60", 'output = "/dev/null"']
+    lines = [f'url = "{url}"', f'request = "{method}"', "silent", "connect-timeout = 5", "max-time = 60",
+             'output = "/dev/null"', 'write-out = "%{http_code}"']
     lines += [f'header = "{h}"' for h in headers]
     if auth:
         lines.append(f'header = "Authorization: Bearer {auth}"')
     if data:
         lines.append(f'data-binary = "@{data}"')
-    return subprocess.run(["curl", "-K", "-"], input="\n".join(lines), text=True, capture_output=True).returncode == 0
+    r = subprocess.run(["curl", "-K", "-"], input="\n".join(lines), text=True, capture_output=True)
+    return int(r.stdout) if r.returncode == 0 and r.stdout.isdigit() else 0
+
+
+def drop(entry):
+    for suffix in (".gz", ".meta", ".tries"):
+        entry.with_suffix(suffix).unlink(missing_ok=True)
+
+
+def set_aside(entry):
+    """何度送っても受け取られない1件で、後ろが詰まらないようによける。"""
+    folder = STATE / "rejected"
+    folder.mkdir(exist_ok=True)
+    for suffix in (".gz", ".meta"):
+        entry.with_suffix(suffix).rename(folder / entry.with_suffix(suffix).name)
+    drop(entry)
 
 
 def flush(url):
-    """手元の分を古い順に送る。1件でも失敗したら、残りは次のフックに任せる。"""
-    auth = token()
+    """手元の分を古い順に送る。保存先の不調なら、しばらく待って後のフックに任せる。"""
+    pause = STATE / "pause"
     with open(STATE / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for mark in STATE.glob("*/blocked"):
-            for f in mark.parent.glob("*.gz"):
-                f.unlink()
-            if mark.read_text() != "done" and request(f"{url}/v1/session/{mark.parent.name}", auth, "DELETE"):
-                mark.write_text("done")
+        blocked = [m for m in STATE.glob("*/blocked") if m.read_text() != "done"]
+        for mark in blocked:
+            for f in mark.parent.iterdir():
+                if f != mark:
+                    f.unlink()
+        if pause.exists() and time.time() - pause.stat().st_mtime < RETRY_WAIT:
+            return
+        auth = token()
+        for mark in blocked:
+            if request(f"{url}/v1/session/{mark.parent.name}", auth, "DELETE") != 200:
+                return pause.touch()
+            mark.write_text("done")
         for f in sorted(STATE.glob("*/*.gz"), key=lambda p: p.name):
+            if f.parent.name == "rejected":
+                continue
             if time.time() - f.stat().st_mtime > KEEP_PENDING:
-                f.unlink()
-                f.with_suffix(".meta").unlink(missing_ok=True)
+                drop(f)
                 continue
             # 送信の直前に見る。待っている間に対象外と分かったものを送らない
             if (f.parent / "blocked").exists() or not (f.parent / "allowed").exists():
                 continue
             headers = ["Content-Type: application/gzip", "X-Log-Meta: " + f.with_suffix(".meta").read_text()]
-            if not request(f"{url}/v1/entry", auth, "POST", headers, f):
-                return
-            f.unlink()
-            f.with_suffix(".meta").unlink(missing_ok=True)
+            status = request(f"{url}/v1/entry", auth, "POST", headers, f)
+            if status == 200:
+                drop(f)
+            elif 400 <= status < 500 and status not in (401, 403, 408, 429):
+                set_aside(f)
+            else:
+                if status >= 500:
+                    tries = f.with_suffix(".tries")
+                    tries.write_text(str(int(tries.read_text()) + 1 if tries.exists() else 1))
+                    if int(tries.read_text()) >= MAX_TRIES:
+                        set_aside(f)
+                return pause.touch()
 
 
 def main():
@@ -257,7 +380,7 @@ def main():
     if repos:
         (folder / "allowed").touch()
 
-    built = build(event, deny)
+    built = build(event, owners, deny)
     if built:
         meta, body = built
         now = time.time_ns() // 1_000_000
@@ -267,9 +390,9 @@ def main():
             repo=", ".join(sorted(repos)) or None,
         )
         target = folder / f"{meta['id']}.gz"
-        target.with_suffix(".meta").write_text(b64encode(json.dumps(meta, ensure_ascii=False).encode()).decode())
+        target.with_suffix(".meta").write_text(b64encode(json.dumps(meta, ensure_ascii=False).encode("utf-8", "replace")).decode())
         partial = target.with_suffix(".part")
-        partial.write_bytes(gzip.compress(json.dumps(body, ensure_ascii=False).encode()))
+        partial.write_bytes(gzip.compress(json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")))
         partial.rename(target)
     flush(url)
 

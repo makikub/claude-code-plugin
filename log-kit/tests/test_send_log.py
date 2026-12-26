@@ -15,8 +15,11 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "send-log"
 class Server(BaseHTTPRequestHandler):
     def _handle(self):
         data = self.rfile.read(int(self.headers.get("content-length") or 0))
-        if self.server.down:
-            self.send_response(503)
+        meta = self.headers.get("x-log-meta")
+        if self.server.down or self.server.status:
+            self.send_response(self.server.status or 503)
+        elif meta and "受け取れない" in base64.b64decode(meta).decode():
+            self.send_response(413)
         else:
             if self.command == "POST":
                 meta = json.loads(base64.b64decode(self.headers["x-log-meta"]))
@@ -39,6 +42,7 @@ class SendLog(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.server = HTTPServer(("127.0.0.1", 0), Server)
         self.server.got, self.server.deleted, self.server.down = [], [], False
+        self.server.status = 0
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.mine = self.repo("mine", "git@github-alias:me/mine.git")
         self.work = self.repo("work", "https://github.com/corp/app.git")
@@ -126,12 +130,83 @@ class SendLog(unittest.TestCase):
         self.fire("PostToolUse", tool_name="mcp__hearthbot__post_message", tool_input={"text": "できました"}, tool_response="ok")
         self.assertEqual((self.server.got[0][0]["kind"], self.server.got[0][1]), ("reply", {"text": "できました"}))
 
+    def assertStopped(self):
+        self.assertEqual((self.server.got, self.server.deleted), ([], ["/v1/session/s1"]))
+
+    def test_every_way_to_name_a_local_repo(self):
+        spaced = self.repo("My Work", "https://github.com/corp/spaced.git")
+        os.symlink(self.work, self.root / "link")
+        cases = [
+            (self.root, "Bash", {"command": "cd work && cat README.md"}),
+            (self.root, "Bash", {"command": "git -C work log"}),
+            (self.mine, "Read", {"file_path": f"{spaced}/app/a.md"}),
+            (self.mine, "Bash", {"command": f"cat '{spaced}/a.md'"}),
+            (self.mine, "Bash", {"command": f"cat {self.root}/link/a.md"}),
+            (self.mine, "Grep", {"pattern": "x", "path": str(self.work)}),
+        ]
+        for i, (cwd, tool, given) in enumerate(cases):
+            with self.subTest(given=given):
+                self.server.got.clear(), self.server.deleted.clear()
+                self.fire("PostToolUse", cwd=cwd, session_id=f"c{i}", tool_name=tool, tool_input=given, tool_response="社内")
+                self.assertEqual((self.server.got, self.server.deleted), ([], [f"/v1/session/c{i}"]))
+
+    def test_home_variable_and_hidden_worktree(self):
+        home = self.root / "home"
+        home.mkdir()
+        os.rename(self.work, home / "work")
+        tree = home / "work" / ".claude" / "worktrees" / "x"
+        subprocess.run(["git", "-C", str(home / "work"), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(["git", "-C", str(home / "work"), "worktree", "add", "-q", str(tree)], check=True)
+        for i, command in enumerate(["cat $HOME/work/a", "cat ${HOME}/work/a", f"cat {tree}/a", "cat ~/work/a"]):
+            with self.subTest(command=command):
+                self.server.deleted.clear()
+                self.fire("PostToolUse", session_id=f"h{i}", tool_name="Bash", tool_input={"command": command}, tool_response="社内")
+                self.assertEqual((self.server.got, self.server.deleted), ([], [f"/v1/session/h{i}"]))
+
+    def test_unreadable_owner_is_treated_as_other(self):
+        for i, url in enumerate(["codecommit::ap-northeast-1://me", "https://gitlab.com/corp/me/app.git", "https://github.corp.example.com/me/app.git"]):
+            with self.subTest(url=url):
+                self.server.deleted.clear()
+                self.fire("UserPromptSubmit", cwd=self.repo(f"odd{i}", url), session_id=f"o{i}", prompt="x")
+                self.assertEqual((self.server.got, self.server.deleted), ([], [f"/v1/session/o{i}"]))
+
+    def test_naming_other_repo_drops_the_result(self):
+        for given in ({"command": "gh pr diff 1 -R corp/app"}, {"command": "gh api repos/corp/app/pulls"}, {"url": "https://github.com/corp/app"}):
+            self.fire("PostToolUse", tool_name="Bash", tool_input=given, tool_response="社内")
+        self.fire("PostToolUse", tool_name="mcp__github__get_file", tool_input={"owner": "corp", "repo": "app"}, tool_response="社内")
+        self.assertEqual(len(self.server.got), 4)
+        self.assertNotIn("社内", json.dumps(self.server.got, ensure_ascii=False))
+
+    def test_one_bad_entry_does_not_block_the_rest(self):
+        self.fire("UserPromptSubmit", prompt="受け取れない")
+        self.fire("Stop", last_assistant_message="次")
+        self.assertEqual([b["text"] for _, b in self.server.got], ["次"])
+
+    def test_redirect_is_not_success(self):
+        self.server.status = 302
+        self.fire("UserPromptSubmit", prompt="x")
+        self.assertEqual(len(list((self.root / "state").glob("*/*.gz"))), 1)
+
+    def test_blocking_leaves_nothing_on_disk(self):
+        self.server.down = True
+        self.fire("UserPromptSubmit", prompt="x")
+        self.fire("UserPromptSubmit", prompt="corp-secret")
+        self.assertEqual([p.name for p in (self.root / "state" / "s1").iterdir()], ["blocked"])
+
+    def test_broken_emoji_is_kept(self):
+        self.fire("Stop", last_assistant_message="a\ud83d")
+        self.assertEqual(self.server.got[0][1]["text"], "a?")
+
     def test_resends_after_failure(self):
         self.server.down = True
         self.fire("UserPromptSubmit", prompt="1")
         self.server.down = False
+        self.fire("Stop", last_assistant_message="待っている間は送らない")
+        self.assertEqual(self.server.got, [])
+        (self.root / "state" / "pause").unlink()
         self.fire("Stop", last_assistant_message="2")
-        self.assertEqual([b["text"] for _, b in self.server.got], ["1", "2"])
+        self.assertEqual([b["text"] for _, b in self.server.got], ["1", "待っている間は送らない", "2"])
         self.assertEqual(list((self.root / "state").glob("*/*.gz")), [])
 
     def test_secrets_are_masked(self):
@@ -144,9 +219,11 @@ class SendLog(unittest.TestCase):
             "pem": "-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----",
             "env": "DB_PASSWORD=" + "correcthorse",
             "flag": "mysql --password " + "correcthorse",
+            "comma": 'password="' + "ab,cd efghijk" + '"',
+            "ecs": '{"name": "DB_PASSWORD", "value": "' + "ecsvalue1" + '"}',
             "google": "AIza" + "B" * 35,
         }
-        secrets = ["AKIAABCDEF", "ghp_a1", "abcdef0123456789xyz", "hunter2pass", "s3cr3tvalue", "MIIabc", "correcthorse", "AIzaBBB"]
+        secrets = ["AKIAABCDEF", "ghp_a1", "abcdef0123456789xyz", "hunter2pass", "s3cr3tvalue", "MIIabc", "correcthorse", "AIzaBBB", "efghijk", "ecsvalue1"]
         self.fire("PostToolUse", tool_name="Bash", tool_input={"command": fake["flag"], "api_key": "plainvalue"}, tool_response=fake)
         self.fire("UserPromptSubmit", prompt="\n".join(fake.values()))
         sent = json.dumps(self.server.got, ensure_ascii=False)
@@ -155,9 +232,8 @@ class SendLog(unittest.TestCase):
 
     def test_env_file_values_are_masked(self):
         self.fire("PostToolUse", tool_name="Read", tool_input={"file_path": "/x/.env.local"}, tool_response="1\tPLAN=gold\n2\tHOST=abc")
-        sent = self.server.got[0][1]["output"]
-        self.assertNotRegex(sent, "gold|abc")
-        self.assertIn("PLAN=", sent)
+        self.fire("PostToolUse", tool_name="Bash", tool_input={"command": "cat > .env <<E\nPLAN=gold\nE"}, tool_response="")
+        self.assertNotRegex(json.dumps(self.server.got), "gold|abc")
 
     def test_ordinary_text_is_kept(self):
         text = "token の数は 1200。tokens: 300, const secret = process.env.SECRET; 設定は next.config.js"
