@@ -75,6 +75,16 @@
       },
       "source": "./work-mode",
       "category": "productivity"
+    },
+    {
+      "name": "log-kit",
+      "description": "セッションの会話を自分の Cloudflare に記録し、どの端末やクラウドからでも振り返る",
+      "version": "0.1.0",
+      "author": {
+        "name": "Masaki Kubota"
+      },
+      "source": "./log-kit",
+      "category": "productivity"
     }
   ]
 }
