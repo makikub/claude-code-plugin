@@ -15,6 +15,8 @@ model: sonnet
 
 ## 実行手順
 
+> クラウド（`CLAUDE_CODE_REMOTE=true`）では `gh pr` などが使えない。先に `${CLAUDE_PLUGIN_ROOT}/references/cloud.md` を読み、該当する手順を読み替える。
+
 ### Step 1: PR 特定
 
 引数に PR 番号があればそれを使用。なければ現在のブランチから検出:

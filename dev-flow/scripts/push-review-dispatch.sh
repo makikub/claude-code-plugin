@@ -12,6 +12,7 @@
 #
 # 設計上の注意:
 #   - hook はブロッキングなので、起動だけして即 exit する（実処理は push-review-run.sh）
+#   - クラウド（CLAUDE_CODE_REMOTE=true）では起動せず、レビューする範囲を additionalContext で渡す
 #   - レビュー用に spawn した claude 内の push で再帰しないよう PUSH_REVIEW_RUNNING で防ぐ
 
 set -uo pipefail
@@ -72,6 +73,13 @@ SLUG=$(printf '%s' "$(basename "$ROOT")" | tr -c 'A-Za-z0-9._-' '-')
 LAST_FILE="$STATE_DIR/.last-$SLUG"
 [ "$(cat "$LAST_FILE" 2>/dev/null)" = "$HEAD_SHA" ] && exit 0
 printf '%s\n' "$HEAD_SHA" > "$LAST_FILE"
+
+# クラウドのコンテナでは裏の claude が未サインインで失敗するので、起動せずセッション内のレビューに回す
+if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+  jq -n --arg msg "[push-review] ${BRANCH} を push した。クラウドでは裏でレビューを起動できないため、dev-flow:code-reviewer サブエージェントに ${ROOT} の ${BASE_SHA}..${HEAD_SHA} のレビューを任せ、結果を要約して伝える。" \
+    '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $msg}}'
+  exit 0
+fi
 
 # 同じリポジトリで前のレビューが走っていれば止める（新しい push の方が有用なため）
 LOCK_FILE="$STATE_DIR/.pid-$SLUG"

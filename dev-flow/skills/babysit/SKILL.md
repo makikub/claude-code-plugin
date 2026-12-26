@@ -34,6 +34,7 @@ PR を作ったら（`/dev-flow:create-pr`・`/dev-flow:stacked-pr`・素の `gh
 | 環境 | 待ち方 |
 |---|---|
 | Claude デスクトップアプリ（`mcp__ccd_pr__*` がある） | `get_status` で PR が bind されているか確かめ、無ければ `bind_pr`。そのうえで `set_monitor` の `auto_fix`（コメント対応のスイッチと同じ）を有効にするかをユーザーに確認する。有効にすると、レビューコメント・CI 失敗・コンフリクトでアプリがセッションを起こすので、そのたびに babysit を起動する。1セッションに bind できるのは1 PR なので、stack は最上層を bind し、起こされたら全層を渡す |
+| クラウド（`CLAUDE_CODE_REMOTE=true`） | `${CLAUDE_PLUGIN_ROOT}/references/cloud.md` の「レビュー到着の待ち方」に従う |
 | CLI（`mcp__ccd_pr__*` が無い） | `/loop 10m /dev-flow:babysit <PR番号...>` の実行をユーザーに提案する。ループはユーザーが起動する |
 
 3. 「全軸クリア」になるか、ユーザーが止めるまでを1セットとする。報告では、対応・見送り・スコープ外・保留の件数と、未着のレビュー（Copilot・定期の `/code-review`）の有無を分けて書く
