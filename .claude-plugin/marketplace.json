@@ -19,7 +19,7 @@
     {
       "name": "dev-flow",
       "description": "PR・git 運用（コミット、PR 作成、スタック PR、PR 見守り、push 時レビュー）",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "author": {
         "name": "Masaki Kubota"
       },
@@ -55,6 +55,16 @@
       },
       "source": "./worker-kit",
       "category": "development"
+    },
+    {
+      "name": "media-kit",
+      "description": "Gemini API で画像と動画を生成する。実行前に概算額を出し、上限額を渡したときだけ生成する",
+      "version": "0.1.0",
+      "author": {
+        "name": "Masaki Kubota"
+      },
+      "source": "./media-kit",
+      "category": "productivity"
     },
     {
       "name": "work-mode",
