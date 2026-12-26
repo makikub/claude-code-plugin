@@ -12,6 +12,7 @@ A collection of plugins for Claude Code.
 | [harness-kit](./harness-kit/) | ハーネス運用（grill-me, improve-skill、モデル別注意点のフック） |
 | [worker-kit](./worker-kit/) | 指揮役（delegate。Claude Code から Codex CLI・Antigravity CLI・Grok Build CLI へ作業を委譲し、差分と結果を検証する。権限・起動前の最新化・結果回収は `scripts/run-worker` にまとめる。クラウドでは `references/cloud.md` の手順でサブスクにログインして使う） |
 | [media-kit](./media-kit/) | 画像・動画の生成（generate-media。Gemini API を使い、概算額を出してから上限額つきで生成する。クラウドでも動く） |
+| [log-kit](./log-kit/) | セッションの記録と振り返り（session-retro と、会話を自分の Cloudflare に送るフック。対象はリポジトリの持ち主で絞り、鍵を伏せてから送る） |
 | [work-mode](./work-mode/) | 仕事の入口（work-mode。依頼の種類を見分け、その playbook だけを読む。development・aws・cloud-check・writing・video の5本。案件固有の playbook は各リポジトリの `.claude/playbooks/` に置く） |
 
 ## Installation

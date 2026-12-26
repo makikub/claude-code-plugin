@@ -1,0 +1,13 @@
+#!/bin/bash
+# 記録を読む。使い方: log-api "<API のパス>" [--data-urlencode "q=探す言葉"]
+set -euo pipefail
+: "${HARNESS_LOG_URL:?HARNESS_LOG_URL が未設定}"
+path=${1:?パスを指定する（例: summary?days=7）}
+shift
+token=${HARNESS_LOG_TOKEN:-}
+if [ "$(uname)" = Darwin ]; then
+  token=$(security find-generic-password -s harness-log -w 2>/dev/null || printf '%s' "$token")
+fi
+# クラウドでは環境の Network secrets がトークンを付ける
+{ [ -z "$token" ] || printf 'header = "Authorization: Bearer %s"\n' "$token"; } |
+  curl -K - -fsS --compressed --max-time 60 -G "$@" "${HARNESS_LOG_URL%/}/api/$path"

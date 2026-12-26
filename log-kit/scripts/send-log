@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""セッションの会話を自分の保存先へ送るフック。
+
+クラウドのセッションには会話のファイルが手元に無いことがあるので、transcript_path は使わず、
+フックに届く内容だけから記録を作る。いったん手元に置いてから送るので、送れなかった分は次のフックで送り直す。
+
+送るかどうかはセッション単位で決める。
+  - 許可した持ち主のリポジトリが見つかるまでは送らず、手元に置いておく
+  - 許可していないリポジトリか、送らない語が見つかったら、以後は送らず、送った分も消す
+
+環境変数（URL と OWNERS のどちらかが無ければ何もしない）:
+  HARNESS_LOG_URL     保存先
+  HARNESS_LOG_OWNERS  送ってよいリポジトリの持ち主（空白区切り）
+  HARNESS_LOG_DENY    送らない語（正規表現）
+  HARNESS_LOG_DEVICE  端末の名前（省略時はホスト名。クラウドでは cloud）
+トークンは macOS のキーチェーン（サービス名 harness-log）から読む。クラウドでは環境の Network secrets が付ける。
+"""
+
+import fcntl
+import gzip
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from base64 import b64encode
+from pathlib import Path
+
+HOME = Path.home()
+STATE = Path(os.environ.get("HARNESS_LOG_STATE") or HOME / ".claude" / "harness-log")
+KEEP_PENDING = 14 * 86400
+PREVIEW = 4000
+
+SECRETS = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "[伏せた秘密鍵]"),
+    (re.compile(
+        r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+        r"|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}"
+        r"|\bsk-[\w-]{16,}|\b[rs]k_(?:live|test)_\w{10,}|\bxai-[\w-]{16,}"
+        r"|\bAIza[\w-]{30,}|\bya29\.[\w-]{16,}|\bxox[a-z]-[\w-]{10,}|\bxapp-[\w-]{10,}"
+        r"|\bnpm_[A-Za-z0-9]{30,}|\bhf_[A-Za-z0-9]{20,}|\bcfut_\w{20,}"
+        r"|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"
+    ), "[伏せた鍵]"),
+    (re.compile(r"(?i)\b(bearer|basic)(\s+)[\w.~+/=-]{12,}"), r"\1\2[伏せた鍵]"),
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,20}://[^\s:/@\"']{1,200}:)[^\s@/\"']{1,500}(@)", re.I), r"\1[伏せた鍵]\2"),
+    # NAME=値、"name": "値"、--password 値
+    (re.compile(
+        r"(?i)((?<![\w-])[\w-]{0,60}?(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential)[\w-]{0,60}"
+        r"[\\\"']*\s*[=:]\s*[\\\"']*|--(?:password|token|secret|api-key)[ =][\"']?)"
+        r"(?!\[伏せた|\$|null\b|true\b|false\b|undefined\b)[^\s\"',;\\]{6,}"
+    ), r"\1[伏せた鍵]"),
+]
+ENV_LINE = re.compile(r"(?m)^(\s*(?:\d+[\t→])?\s*(?:export\s+)?[A-Za-z_]\w*=).+$")
+ENV_FILE = re.compile(r"(?:^|[/\s\"'])\.(?:env|envrc|dev\.vars|netrc|npmrc|pgpass)\b|\.aws/credentials|\.(?:pem|p8|p12|key)\b")
+
+# 仕事のデータが混ざり、出どころを見分けられないので、結果の本文を送らない
+OUTSIDE = re.compile(r"slack|gmail|google|calendar|drive|linear|notion|atlassian|jira|confluence|figma|salesforce|hubspot", re.I)
+
+PATH = re.compile(r"(?:(?<=[\s\"'=:(])|^)(~?/[^\s\"'`;|&<>()$*]+|\.\./[^\s\"'`;|&<>()$*]+)")
+
+
+def mask(text, env_file=False):
+    if env_file:
+        text = ENV_LINE.sub(r"\1[伏せた値]", text)
+    for pattern, replacement in SECRETS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+SECRET_NAME = re.compile(r"(?i)secret|token|passw|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential")
+
+
+def clean(value, env_file=False):
+    if isinstance(value, str):
+        return mask(value, env_file)
+    if isinstance(value, list):
+        return [clean(v, env_file) for v in value]
+    if isinstance(value, dict):
+        return {
+            k: "[伏せた鍵]" if isinstance(v, str) and len(v) >= 6 and SECRET_NAME.search(k) else clean(v, env_file)
+            for k, v in value.items()
+        }
+    return value
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for v in value.values() if isinstance(value, dict) else value:
+            yield from strings(v)
+
+
+def repo_root(path):
+    try:
+        path = path.resolve()
+        for p in [path, *path.parents]:
+            if (p / ".git").exists():
+                return p
+    except OSError:
+        pass
+    return None
+
+
+def owners_of(root):
+    out = subprocess.run(["git", "-C", str(root), "remote", "-v"], capture_output=True, text=True, timeout=10).stdout
+    found = {}
+    for line in out.splitlines():
+        m = re.search(r"[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?\s", line.split("\t", 1)[-1] + " ")
+        if m:
+            found[f"{m[1]}/{m[2]}"] = m[1].lower()
+    return found
+
+
+def is_tooling(root):
+    """Homebrew やシェルのプラグインなど、仕事の対象ではない道具のリポジトリ。"""
+    if any(Path(p) in [root, *root.parents] for p in ("/opt", "/usr", "/home/linuxbrew")):
+        return True
+    return HOME in root.parents and any(part.startswith(".") for part in root.relative_to(HOME).parts)
+
+
+def seen_repos(event):
+    """この出来事が触れたリポジトリ。{名前: 持ち主}。remote の無いものは判定に使えないので含めない。"""
+    cwd = Path(event.get("cwd") or ".")
+    roots = {repo_root(cwd)}
+    if os.environ.get("CLAUDE_CODE_REMOTE") == "true" and cwd.is_dir():
+        # クラウドでは複数のリポジトリが作業フォルダの直下に並ぶ
+        roots |= {p.parent.resolve() for p in cwd.glob("*/.git")}
+    for text in strings(event.get("tool_input")):
+        for raw in PATH.findall(text[:20000])[:200]:
+            path = Path(os.path.expanduser(raw))
+            root = repo_root(path if path.is_absolute() else cwd / path)
+            if root and not is_tooling(root):
+                roots.add(root)
+    found = {}
+    for root in roots - {None}:
+        found.update(owners_of(root))
+    return found
+
+
+def forbidden(event, deny):
+    """送ってはいけない印が、依頼・作業フォルダ・ツールへの入力にあるか。"""
+    texts = [event.get("cwd") or "", event.get("prompt") or "", *strings(event.get("tool_input"))]
+    return bool(deny and any(deny.search(t) for t in texts))
+
+
+def build(event, deny):
+    """(meta, 本文) を返す。記録しない出来事なら None。"""
+    name = event.get("hook_event_name")
+    agent = event.get("agent_type") if event.get("agent_id") else None
+    if name == "UserPromptSubmit":
+        kind, body = "prompt", {"text": event.get("prompt") or ""}
+    elif name == "Stop":
+        kind, body = "reply", {"text": event.get("last_assistant_message") or ""}
+    elif name == "SubagentStop" and event.get("agent_type"):
+        kind, body = "agent", {"text": event.get("last_assistant_message") or ""}
+    elif name == "PostCompact":
+        kind, body = "compact", {"text": event.get("compact_summary") or ""}
+    elif name in ("PostToolUse", "PostToolUseFailure"):
+        tool, given = event.get("tool_name") or "", event.get("tool_input") or {}
+        if tool.endswith("__post_message") and isinstance(given.get("text"), str):
+            # プロジェクトのスレッドでは、利用者への返事がこのツールの入力になる
+            kind, body = "reply", {"text": given["text"]}
+        else:
+            kind = "tool"
+            result = event.get("error") if name == "PostToolUseFailure" else event.get("tool_response")
+            if tool.startswith("mcp__") and OUTSIDE.search(tool):
+                result = "[外部サービスの結果は送らない]"
+            body = {"input": given, "output": result}
+    else:
+        return None
+    if kind != "tool" and not body["text"].strip():
+        return None
+
+    env_file = kind == "tool" and any(ENV_FILE.search(s) for s in strings(body["input"]))
+    body = clean(body, env_file)
+    for key in ("text", "output"):
+        if key in body and deny and any(deny.search(s) for s in strings(body[key])):
+            body[key] = "[送らない語を含むため省略]"
+
+    meta = {"kind": kind, "agent": agent, "preview": body.get("text", "")[:PREVIEW]}
+    if kind == "tool":
+        given = body["input"]
+        lead = next((given[k] for k in ("description", "file_path", "skill", "query", "url", "command", "prompt")
+                     if isinstance(given.get(k), str)), "")
+        meta.update(tool=event["tool_name"], ok=name == "PostToolUse", ms=event.get("duration_ms"), preview=lead[:120])
+    return meta, body
+
+
+def token():
+    if sys.platform != "darwin":
+        return os.environ.get("HARNESS_LOG_TOKEN")
+    r = subprocess.run(["security", "find-generic-password", "-s", "harness-log", "-w"], capture_output=True, text=True)
+    return r.stdout.strip() or os.environ.get("HARNESS_LOG_TOKEN")
+
+
+def request(url, auth, method, headers=(), data=None):
+    # トークンを引数に出さないよう、設定は標準入力で渡す
+    lines = [f'url = "{url}"', f'request = "{method}"', "silent", "fail", "max-time = 60", 'output = "/dev/null"']
+    lines += [f'header = "{h}"' for h in headers]
+    if auth:
+        lines.append(f'header = "Authorization: Bearer {auth}"')
+    if data:
+        lines.append(f'data-binary = "@{data}"')
+    return subprocess.run(["curl", "-K", "-"], input="\n".join(lines), text=True, capture_output=True).returncode == 0
+
+
+def flush(url):
+    """手元の分を古い順に送る。1件でも失敗したら、残りは次のフックに任せる。"""
+    auth = token()
+    with open(STATE / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for mark in STATE.glob("*/blocked"):
+            for f in mark.parent.glob("*.gz"):
+                f.unlink()
+            if mark.read_text() != "done" and request(f"{url}/v1/session/{mark.parent.name}", auth, "DELETE"):
+                mark.write_text("done")
+        for f in sorted(STATE.glob("*/*.gz"), key=lambda p: p.name):
+            if time.time() - f.stat().st_mtime > KEEP_PENDING:
+                f.unlink()
+                f.with_suffix(".meta").unlink(missing_ok=True)
+                continue
+            # 送信の直前に見る。待っている間に対象外と分かったものを送らない
+            if (f.parent / "blocked").exists() or not (f.parent / "allowed").exists():
+                continue
+            headers = ["Content-Type: application/gzip", "X-Log-Meta: " + f.with_suffix(".meta").read_text()]
+            if not request(f"{url}/v1/entry", auth, "POST", headers, f):
+                return
+            f.unlink()
+            f.with_suffix(".meta").unlink(missing_ok=True)
+
+
+def main():
+    url = (os.environ.get("HARNESS_LOG_URL") or "").rstrip("/")
+    owners = set((os.environ.get("HARNESS_LOG_OWNERS") or "").lower().split())
+    if not url or not owners:
+        return
+    deny_text = os.environ.get("HARNESS_LOG_DENY")
+    deny = re.compile(deny_text, re.I) if deny_text else None
+    event = json.load(sys.stdin)
+    remote = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID")
+    session = re.sub(r"[^\w-]", "", remote or event.get("session_id") or "")
+    if not session:
+        return
+    folder = STATE / session
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if (folder / "blocked").exists():
+        return flush(url)
+
+    repos = seen_repos(event)
+    if forbidden(event, deny) or any(o not in owners for o in repos.values()):
+        (folder / "blocked").write_text("")
+        return flush(url)
+    if repos:
+        (folder / "allowed").touch()
+
+    built = build(event, deny)
+    if built:
+        meta, body = built
+        now = time.time_ns() // 1_000_000
+        meta.update(
+            session=session, id=f"{now}-{uuid.uuid4().hex[:8]}", ts=now,
+            device="cloud" if remote else os.environ.get("HARNESS_LOG_DEVICE") or socket.gethostname().split(".")[0],
+            repo=", ".join(sorted(repos)) or None,
+        )
+        target = folder / f"{meta['id']}.gz"
+        target.with_suffix(".meta").write_text(b64encode(json.dumps(meta, ensure_ascii=False).encode()).decode())
+        partial = target.with_suffix(".part")
+        partial.write_bytes(gzip.compress(json.dumps(body, ensure_ascii=False).encode()))
+        partial.rename(target)
+    flush(url)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main()
