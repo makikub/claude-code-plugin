@@ -1,0 +1,76 @@
+#!/bin/bash
+# worker-login <codex|agy|grok> <status|start|code|cancel>
+#
+# ブラウザの無いコンテナで、ワーカー CLI にサブスクのアカウントでログインする。
+#   status : ログイン済みなら 0、未ログインなら 1
+#   start  : ログインを裏で待機させ、ユーザーに渡す URL（とコード）を表示する
+#   code   : 標準入力の認可コードを、待機中のログインへ渡す（agy だけが使う）
+#   cancel : 待機中のログインを止める
+#
+# 待機中の出力は ~/.cache/worker-login/<cli>/ に自分だけが読める権限で置き、終わったら消す。
+# 終了コード: 0 成功 / 1 未ログイン・失敗 / 2 引数エラー / 127 CLI が無い
+
+set -uo pipefail
+umask 077
+
+CLI=${1:-}; ACTION=${2:-}
+case "$CLI" in
+  codex) LOGIN=(codex login --device-auth) ;;
+  agy)   LOGIN=(agy login --no-browser) ;;
+  grok)  LOGIN=(grok login --device-auth) ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
+command -v "$CLI" >/dev/null || { echo "worker-login: $CLI コマンドが見つからない" >&2; exit 127; }
+
+DIR="$HOME/.cache/worker-login/$CLI"
+WAIT=${WORKER_LOGIN_WAIT:-20}        # URL や結果が出るまで待つ秒数
+LIMIT=${WORKER_LOGIN_LIMIT:-900}     # 承認を待つ上限の秒数
+
+logged_in() {
+  case "$CLI" in
+    codex) codex login status ;;
+    agy)   agy login --status ;;
+    grok)  grok whoami ;;
+  esac < /dev/null > /dev/null 2>&1
+}
+# 終了済みのゾンビは待機中とみなさない（コンテナでは回収されずに残ることがある）
+waiting() {
+  [ -f "$DIR/pid" ] || return 1
+  case "$(ps -o stat= -p "$(cat "$DIR/pid")" 2>/dev/null)" in ''|Z*) return 1 ;; esac
+}
+stop() { waiting && kill -- "-$(cat "$DIR/pid")" 2>/dev/null; rm -rf "$DIR"; }
+# 色などの制御文字を落とす
+show() { sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' "$DIR/out"; }
+
+case "$ACTION" in
+  status)
+    if logged_in; then stop; echo "$CLI: ログイン済み"; exit 0; fi
+    if waiting; then echo "$CLI: 承認待ち"; else echo "$CLI: 未ログイン"; fi
+    exit 1 ;;
+  start)
+    if logged_in; then echo "$CLI: ログイン済み"; exit 0; fi
+    stop; mkdir -p "$DIR"; mkfifo "$DIR/in"; : > "$DIR/out"
+    # 入力を読み書き両用で開き、コードが届くまで標準入力が閉じないようにする
+    setsid timeout "$LIMIT" "${LOGIN[@]}" 0<> "$DIR/in" > "$DIR/out" 2>&1 &
+    echo $! > "$DIR/pid"
+    for _ in $(seq "$WAIT"); do
+      sleep 1
+      if grep -q 'https://' "$DIR/out" && waiting; then sleep 1; show; exit 0; fi
+      waiting || break
+    done
+    echo "worker-login: URL が出なかった" >&2; show >&2; stop; exit 1 ;;
+  code)
+    waiting || { echo "worker-login: 待機中のログインが無い。start からやり直す" >&2; exit 1; }
+    IFS= read -r CODE || [ -n "${CODE:-}" ] || { echo "worker-login: コードが空" >&2; exit 2; }
+    printf '%s\n' "$CODE" > "$DIR/in"
+    for _ in $(seq "$WAIT"); do
+      waiting || break
+      sleep 1
+    done
+    if logged_in; then stop; echo "$CLI: ログイン済み"; exit 0; fi
+    echo "worker-login: ログインできなかった" >&2
+    show | grep -i error >&2
+    stop; exit 1 ;;
+  cancel) stop ;;
+  *) echo "worker-login: status・start・code・cancel のどれか" >&2; exit 2 ;;
+esac
