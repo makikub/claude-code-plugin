@@ -49,7 +49,7 @@
     {
       "name": "worker-kit",
       "description": "Claude Code を指揮役にして、Codex CLI・Antigravity CLI（agy）・Grok Build CLI（grok、旧 Cursor CLI）へ作業を委譲し、結果を検証する",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "author": {
         "name": "Masaki Kubota"
       },
