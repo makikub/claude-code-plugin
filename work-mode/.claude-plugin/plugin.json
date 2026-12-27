@@ -1,6 +1,6 @@
 {
   "name": "work-mode",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "仕事の入口。依頼の種類を見分け、その種類の playbook だけを読んで進める",
   "author": {
     "name": "Masaki Kubota"
