@@ -103,6 +103,16 @@ class KreaVideoTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.generated(), [{"draft_job_id": "job0", "duration": 30, "resolution": "1080p"}])
 
+    def test_upscale_sends_draft_video_without_interpolation(self):
+        res = self.run_cli("upscale", "job1", "--seconds", "30", "--aspect", "9:16", "--out", self.out)
+        self.assertIn("$0.40", res.stdout)
+        self.assertEqual(self.server.seen, [])
+        res = self.run_cli("upscale", "job1", "--seconds", "30", "--aspect", "9:16", "--out", self.out, "--max-usd", "0.5")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        sent = [json.loads(raw) for path, raw, _ in self.server.seen if path == "/generate/enhance/topaz/video-upscale"]
+        self.assertEqual(sent, [{"video_url": self.server.url, "target_width": 1080, "target_height": 1920,
+                                 "crop_to_fit": True, "frame_interpolation": False, "video_output_preset": "h264-high"}])
+
     def test_timeout_then_fetch_does_not_generate_again(self):
         self.server.status = "processing"
         res = self.run_cli("draft", "x", "--seconds", "5", "--out", self.out, "--wait", "0", "--max-usd", "1")

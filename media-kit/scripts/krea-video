@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Krea API の Kling 4.5 Preview で動画を作る（標準ライブラリだけで動く）。
+"""Krea API の Kling 4.5 Preview で動画を作り、高画質にする（標準ライブラリだけで動く）。
 
 --max-usd を付けない限り、概算額を出すだけで何も送らない。
 トークンは KREA_API_KEY があれば送る。無ければ付けずに送り、クラウド環境の
@@ -19,9 +19,15 @@ from pathlib import Path
 
 DEFAULT_BASE = "https://api.krea.ai"
 MODEL_PATH = "/generate/video/kling/kling-4-5-preview"
-# 単価（USD/秒）。2026-12-27 に https://www.krea.ai/app/api/models/video/kling/kling-4-5-preview/api で確認
+# 単価（USD/秒）。2026-12-27 に https://www.krea.ai/app/api/pricing で確認
 PRICES_CHECKED = "2026-12-27"
 USD_PER_SEC = {"480p": 0.0528, "1080p": 0.1968}
+# 480p から 1080p への拡大。モデル名: (パス, 単価)
+UPSCALERS = {
+    "topaz": ("/generate/enhance/topaz/video-upscale", 0.0133),
+    "starlight": ("/generate/enhance/topaz/starlight-fast-3", 0.0461),
+}
+SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:3": (1440, 1080), "3:4": (1080, 1440)}
 ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
 FILE_HOST = "https://app-uploads.krea.ai"
 AGENT = {"User-Agent": "krea-video"}
@@ -61,7 +67,7 @@ def call(method, path, data=None, content_type="application/json"):
     except urllib.error.HTTPError as e:
         raise KreaError(explain(e.code, e.read().decode("utf-8", "replace"))) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as e:
-        note = "。受け付けられて課金された可能性があるので、そのまま再実行しない" if path == MODEL_PATH else ""
+        note = "。受け付けられて課金された可能性があるので、そのまま再実行しない" if path.startswith("/generate/") else ""
         raise KreaError(f"通信に失敗: {getattr(e, 'reason', e)}{note}") from None
 
 
@@ -92,9 +98,9 @@ def upload(path):
     return url
 
 
-def approve(resolution, seconds, max_usd):
-    usd = USD_PER_SEC[resolution] * seconds
-    print(f"概算: ${usd:.2f}（Kling 4.5 Preview {resolution} {seconds}秒、単価は {PRICES_CHECKED} 時点）")
+def approve(label, usd_per_sec, seconds, max_usd):
+    usd = usd_per_sec * seconds
+    print(f"概算: ${usd:.2f}（{label} {seconds}秒、単価は {PRICES_CHECKED} 時点）")
     if max_usd is None:
         print("何も送っていない。生成するには --max-usd <上限額> を付ける")
         return False
@@ -134,7 +140,7 @@ def cmd_draft(args):
         raise KreaError("参照画像（--ref）は、最初と最後のコマ（--image、--end-image）と一緒に使えない")
     if len(args.ref) > 9:
         raise KreaError("参照画像は9枚まで")
-    if not approve("480p", args.seconds, args.max_usd):
+    if not approve("Kling 4.5 Preview 480p", USD_PER_SEC["480p"], args.seconds, args.max_usd):
         return
     body = {"prompt": prompt, "duration": args.seconds, "resolution": "480p", "aspect_ratio": args.aspect}
     if args.image:
@@ -143,41 +149,63 @@ def cmd_draft(args):
         body["end_image"] = upload(args.end_image)
     if args.ref:
         body["reference_images"] = [upload(p) for p in args.ref]
-    start(body, args)
+    start(MODEL_PATH, body, args)
 
 
 def cmd_finalize(args):
-    if approve("1080p", args.seconds, args.max_usd):
+    if approve("Kling 4.5 Preview 1080p", USD_PER_SEC["1080p"], args.seconds, args.max_usd):
         # 尺は下書きのものが使われる。送るのは見積もりをそろえるため
-        start({"draft_job_id": args.job, "duration": args.seconds, "resolution": "1080p"}, args)
+        start(MODEL_PATH, {"draft_job_id": args.job, "duration": args.seconds, "resolution": "1080p"}, args)
+
+
+def cmd_upscale(args):
+    path, price = UPSCALERS[args.model]
+    if not approve(f"{args.model} で 1080p に拡大", price, args.seconds, args.max_usd):
+        return
+    job = call("GET", job_path(args.job))
+    if job.get("status") != "completed":
+        raise KreaError(f"元の動画が完成していない: {job.get('status')}")
+    width, height = SIZES[args.aspect]
+    # コマの補間は標準で有効になることがある。アニメの動きが変わり、料金も上がるので切る
+    start(path, {"video_url": result_url(job), "target_width": width, "target_height": height, "crop_to_fit": True,
+                 "frame_interpolation": False, "video_output_preset": "h264-high"}, args)
 
 
 def cmd_fetch(args):
     finish(args.job, args.out, args.wait)
 
 
-def start(body, args):
-    job_id = call("POST", MODEL_PATH, json.dumps(body).encode()).get("job_id")
+def job_path(job_id):
+    return "/jobs/" + urllib.parse.quote(job_id, safe="")
+
+
+def result_url(job):
+    urls = (job.get("result") or {}).get("urls") or []
+    if not urls:
+        raise KreaError("完了したが動画の URL がない")
+    return urls[0]
+
+
+def start(path, body, args):
+    job_id = call("POST", path, json.dumps(body).encode()).get("job_id")
     if not job_id:
         raise KreaError("受付 ID が返らなかった。課金された可能性があるので、そのまま再実行しない")
     print(f"受付: {job_id}（途中で切れたら fetch で受け取る。再生成しない）", flush=True)
-    finish(job_id, args.out, args.wait)
+    finish(job_id, args.out, args.wait, path)
 
 
-def finish(job_id, out, wait):
-    path, deadline = "/jobs/" + urllib.parse.quote(job_id, safe=""), time.monotonic() + wait
+def finish(job_id, out, wait, source=None):
+    path, deadline = job_path(job_id), time.monotonic() + wait
     while (job := call("GET", path)).get("status") not in DONE:
         if time.monotonic() > deadline:
             raise KreaError(f"{wait}秒で終わらなかった。あとで: krea-video fetch {job_id} --out {out}")
         time.sleep(float(os.environ.get("KREA_POLL", "10")))
     if job["status"] != "completed":
         raise KreaError(f"生成が {job['status']} で終わった: {job.get('error')}")
-    urls = (job.get("result") or {}).get("urls") or []
-    if not urls:
-        raise KreaError("完了したが動画の URL がない")
+    url = result_url(job)
     target = new_path(out)
-    target.write_bytes(download(urls[0], job_id, out))
-    meta = {"model": "kling-4-5-preview", "job_id": job_id}
+    target.write_bytes(download(url, job_id, out))
+    meta = {"job_id": job_id, **({"model": source.removeprefix("/generate/")} if source else {})}
     target.with_name(target.name + ".json").write_text(json.dumps(meta, indent=2) + "\n")
     print(f"保存: {target}")
 
@@ -240,11 +268,19 @@ def main():
     f.add_argument("--max-usd", type=float)
     f.set_defaults(run=cmd_finalize)
 
+    u = sub.add_parser("upscale", help="480p の下書きを 1080p に拡大する（描き直しはしない）")
+    u.add_argument("job", help="下書きの受付 ID")
+    u.add_argument("--model", choices=UPSCALERS, default="topaz")
+    u.add_argument("--aspect", choices=SIZES, default="16:9", help="下書きと同じ縦横比")
+    u.add_argument("--seconds", type=seconds, required=True, help="下書きの尺（見積もり用）")
+    u.add_argument("--max-usd", type=float)
+    u.set_defaults(run=cmd_upscale)
+
     g = sub.add_parser("fetch", help="受付済みの動画を受け取る（追加課金なし）")
     g.add_argument("job")
     g.set_defaults(run=cmd_fetch)
 
-    for s in (p, f, g):
+    for s in (p, f, u, g):
         s.add_argument("--out", required=True)
         s.add_argument("--wait", type=int, default=540)
 

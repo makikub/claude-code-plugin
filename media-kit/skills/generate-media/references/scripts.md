@@ -1,6 +1,6 @@
 # スクリプトとキーの設定
 
-## Krea（Kling 4.5 Preview）
+## Krea（Kling 4.5 Preview と拡大）
 
 `--max-usd` を付けない限り、概算額を出すだけで何も送らない。
 
@@ -10,10 +10,13 @@ K="${CLAUDE_PLUGIN_ROOT}/scripts/krea-video"
 "$K" draft --prompt-file prompt.txt --image first.jpg --seconds 30 --out out/v1 --max-usd 1.6
 "$K" draft "<指示>" --ref girl.png --ref cat.png --seconds 30 --out out/v1 --max-usd 1.6   # 参照画像。指示文では @Image1 と呼ぶ
 "$K" finalize <下書きの受付ID> --seconds 30 --out out/v1-1080p --max-usd 6   # 14日以内。同じ動画を 1080p に
+"$K" upscale <下書きの受付ID> --seconds 30 --out out/v1-up --max-usd 0.5    # 1080p に拡大。--model starlight は約3.5倍の額で、より強く補う
 "$K" fetch <受付ID> --out out/v1                               # 受け取り直し。追加課金なし
 ```
 
 `--prompt-file` は中身をすべて送るので、指示文だけのファイルを渡す。30秒は5分ほどかかる。同時に作れるのは数本まで。
+
+拡大のあとは、音が残っているかを確かめる。なければ下書きの音を付け直す。拡大は実物でまだ試していないので、最初の1回は下書きと並べて見る。
 
 ### トークンの設定（最初の1回、ユーザーが行う）
 
@@ -21,7 +24,7 @@ K="${CLAUDE_PLUGIN_ROOT}/scripts/krea-video"
 2. **クラウド**: 環境設定の Network secrets に追加する。ホスト `api.krea.ai`、ヘッダー名 `Authorization`、接頭辞 `Bearer`。動画の置き場所 `app-uploads.krea.ai` への接続も許可する
 3. **Mac**: 環境変数 `KREA_API_KEY`
 
-単価はスクリプトの先頭にある。[公式の料金](https://www.krea.ai/app/api/models/video/kling/kling-4-5-preview/api)と違っていたら直す。
+単価はスクリプトの先頭にある。[公式の料金](https://www.krea.ai/app/api/pricing)と違っていたら直す。
 
 ## Gemini（画像と短い動画）
 
