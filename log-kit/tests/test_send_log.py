@@ -230,7 +230,8 @@ class SendLog(unittest.TestCase):
         self.fire("UserPromptSubmit", prompt='<system-note>x</system-note>\n<wake reason="mention"><message trigger="true" from="human" id="1">a &amp; b</message></wake>')
         self.fire("UserPromptSubmit", prompt='<wake reason="status"><system-note>linked</system-note></wake>')
         self.fire("UserPromptSubmit", prompt="<relay from=\"c\"><cited id=\"1\" author=\"user\">できた</cited><note>\n 続けて </note></relay>")
-        self.assertEqual([m["preview"] for m, _ in self.server.got], ["a & b", "", "できた\n続けて"])
+        self.fire("UserPromptSubmit", prompt="<task-notification><summary>1 unread notification (scheduled trigger: 1)</summary></task-notification>")
+        self.assertEqual([m["preview"] for m, _ in self.server.got], ["a & b", "", "できた\n続けて", ""])
         self.assertIn("<wake", self.server.got[0][1]["text"])
 
     def test_skill_name_is_in_meta(self):
