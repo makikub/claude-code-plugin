@@ -10,13 +10,17 @@ K="${CLAUDE_PLUGIN_ROOT}/scripts/krea-video"
 "$K" draft --prompt-file prompt.txt --image first.jpg --seconds 30 --out out/v1 --max-usd 1.6
 "$K" draft "<指示>" --ref girl.png --ref cat.png --seconds 30 --out out/v1 --max-usd 1.6   # 参照画像。指示文では @Image1 と呼ぶ
 "$K" finalize <下書きの受付ID> --seconds 30 --out out/v1-1080p --max-usd 6   # 14日以内。同じ動画を 1080p に
-"$K" upscale <下書きの受付ID> --seconds 30 --out out/v1-up --max-usd 0.5    # 1080p に拡大。--model starlight は約3.5倍の額で、より強く補う
+"$K" upscale <下書きの受付ID> --seconds 30 --out out/v1-up --max-usd 1.5 --model starlight   # 1080p に拡大（約$1.4、未検証）。標準の topaz は約$0.4
 "$K" fetch <受付ID> --out out/v1                               # 受け取り直し。追加課金なし
 ```
 
 `--prompt-file` は中身をすべて送るので、指示文だけのファイルを渡す。30秒は5分ほどかかる。同時に作れるのは数本まで。
 
-拡大のあとは、音が残っているかを確かめる。なければ下書きの音を付け直す。拡大は実物でまだ試していないので、最初の1回は下書きと並べて見る。
+標準の topaz は、30秒のアニメで試すと、次の無料の引き伸ばしとほぼ同じ見た目だった（音は残る）。普段はこちらを使う。縦や正方形では寸法を変える。
+
+```bash
+ffmpeg -i out/v1.mp4 -vf "scale=1920:1080:flags=lanczos:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1" -c:v libx264 -crf 17 -pix_fmt yuv420p -c:a copy out/v1-1080p.mp4
+```
 
 ### トークンの設定（最初の1回、ユーザーが行う）
 
