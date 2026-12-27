@@ -1,7 +1,7 @@
 {
   "name": "media-kit",
-  "version": "0.2.0",
-  "description": "画像と動画を生成する。ゴールとガードレールを決め、Kling・Gemini などからモデルを選び、見積もりの承認後に生成する",
+  "version": "0.3.0",
+  "description": "画像と動画を生成する。企画と予算、最初の1枚、低画質版の3か所で確認し、Kling・Gemini などを使い分けて仕上げる",
   "author": {
     "name": "Masaki Kubota"
   },

@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Krea API の Kling 4.5 Preview で動画を作り、高画質にする（標準ライブラリだけで動く）。
+
+--max-usd を付けない限り、概算額を出すだけで何も送らない。
+トークンは KREA_API_KEY があれば送る。無ければ付けずに送り、クラウド環境の
+ネットワークシークレットがプロキシ側で付ける。
+"""
+import argparse
+import json
+import mimetypes
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+DEFAULT_BASE = "https://api.krea.ai"
+MODEL_PATH = "/generate/video/kling/kling-4-5-preview"
+# 単価（USD/秒）。2026-12-27 に https://www.krea.ai/app/api/pricing で確認
+PRICES_CHECKED = "2026-12-27"
+USD_PER_SEC = {"480p": 0.0528, "1080p": 0.1968}
+# 480p から 1080p への拡大。モデル名: (パス, 単価)
+UPSCALERS = {
+    "topaz": ("/generate/enhance/topaz/video-upscale", 0.0133),
+    "starlight": ("/generate/enhance/topaz/starlight-fast-3", 0.0461),
+}
+SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:3": (1440, 1080), "3:4": (1080, 1440)}
+ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+FILE_HOST = "https://app-uploads.krea.ai"
+AGENT = {"User-Agent": "krea-video"}
+DONE = ("completed", "failed", "cancelled")
+
+
+class KreaError(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """トークンを別の場所へ渡さないよう、転送には従わない。"""
+
+    def redirect_request(self, *args):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def base_url():
+    base = os.environ.get("KREA_BASE", DEFAULT_BASE)
+    # トークンを送る先なので、差し替えはテスト用のローカルだけに限る
+    if base != DEFAULT_BASE and urllib.parse.urlsplit(base).hostname != "127.0.0.1":
+        raise KreaError("KREA_BASE は 127.0.0.1 だけ指定できます")
+    return base
+
+
+def call(method, path, data=None, content_type="application/json"):
+    headers = {**AGENT, "Content-Type": content_type} if data is not None else dict(AGENT)
+    if os.environ.get("KREA_API_KEY"):
+        headers["Authorization"] = "Bearer " + os.environ["KREA_API_KEY"]
+    req = urllib.request.Request(base_url() + path, data=data, headers=headers, method=method)
+    try:
+        with OPENER.open(req, timeout=120) as res:
+            return json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        raise KreaError(explain(e.code, e.read().decode("utf-8", "replace"))) from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as e:
+        note = "。受け付けられて課金された可能性があるので、そのまま再実行しない" if path.startswith("/generate/") else ""
+        raise KreaError(f"通信に失敗: {getattr(e, 'reason', e)}{note}") from None
+
+
+def explain(code, text):
+    hint = {
+        401: "トークンが付いていないか無効。ネットワークシークレットか KREA_API_KEY を確認する",
+        402: "API の残高が足りない",
+        429: "同時に作れる本数を超えた。先の動画が終わってから送る",
+    }.get(code)
+    return f"HTTP {code}: {hint or text[:300]}"
+
+
+def upload(path):
+    mime = mimetypes.guess_type(path)[0] or ""
+    if not mime.startswith("image/"):
+        raise KreaError(f"画像ファイルではない: {path}")
+    try:
+        content = Path(path).read_bytes()
+    except OSError as e:
+        raise KreaError(f"読めない: {path}: {e.strerror}") from None
+    mark = uuid.uuid4().hex
+    head = (f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="image{Path(path).suffix}"\r\n'
+            f"Content-Type: {mime}\r\n\r\n").encode()
+    data = head + content + f"\r\n--{mark}--\r\n".encode()
+    url = call("POST", "/assets", data, f"multipart/form-data; boundary={mark}").get("image_url")
+    if not url:
+        raise KreaError("画像を送ったが URL が返らなかった")
+    return url
+
+
+def approve(label, usd_per_sec, seconds, max_usd):
+    usd = usd_per_sec * seconds
+    print(f"概算: ${usd:.2f}（{label} {seconds}秒、単価は {PRICES_CHECKED} 時点）")
+    if max_usd is None:
+        print("何も送っていない。生成するには --max-usd <上限額> を付ける")
+        return False
+    if usd > max_usd:
+        raise KreaError(f"概算 ${usd:.2f} が上限 ${max_usd} を超えるので送らない")
+    return True
+
+
+def cmd_check(args):
+    """存在しないジョブを尋ねる。何も作らないので無料。"""
+    try:
+        call("GET", f"/jobs/{uuid.UUID(int=0)}")
+    except KreaError as e:
+        if not str(e).startswith(("HTTP 400", "HTTP 404")):
+            raise
+    print("API につながり、トークンも通った")
+    host = os.environ.get("KREA_BASE") or FILE_HOST
+    try:
+        OPENER.open(urllib.request.Request(host + "/", headers=AGENT), timeout=30).close()
+    except urllib.error.HTTPError:
+        pass  # 応答があれば、つながっている
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise KreaError(f"動画の置き場所につながらない: {getattr(e, 'reason', e)}。{FILE_HOST} への接続を許可する") from None
+    print("動画の置き場所にもつながった")
+
+
+def cmd_draft(args):
+    prompt = args.prompt
+    if args.prompt_file:
+        try:
+            prompt = Path(args.prompt_file).read_text(encoding="utf-8").strip()
+        except OSError as e:
+            raise KreaError(f"読めない: {args.prompt_file}: {e.strerror}") from None
+    if not prompt:
+        raise KreaError("指示文が空")
+    if args.ref and (args.image or args.end_image):
+        raise KreaError("参照画像（--ref）は、最初と最後のコマ（--image、--end-image）と一緒に使えない")
+    if len(args.ref) > 9:
+        raise KreaError("参照画像は9枚まで")
+    if not approve("Kling 4.5 Preview 480p", USD_PER_SEC["480p"], args.seconds, args.max_usd):
+        return
+    body = {"prompt": prompt, "duration": args.seconds, "resolution": "480p", "aspect_ratio": args.aspect}
+    if args.image:
+        body["start_image"] = upload(args.image)
+    if args.end_image:
+        body["end_image"] = upload(args.end_image)
+    if args.ref:
+        body["reference_images"] = [upload(p) for p in args.ref]
+    start(MODEL_PATH, body, args)
+
+
+def cmd_finalize(args):
+    if approve("Kling 4.5 Preview 1080p", USD_PER_SEC["1080p"], args.seconds, args.max_usd):
+        # 尺は下書きのものが使われる。送るのは見積もりをそろえるため
+        start(MODEL_PATH, {"draft_job_id": args.job, "duration": args.seconds, "resolution": "1080p"}, args)
+
+
+def cmd_upscale(args):
+    path, price = UPSCALERS[args.model]
+    if not approve(f"{args.model} で 1080p に拡大", price, args.seconds, args.max_usd):
+        return
+    job = call("GET", job_path(args.job))
+    if job.get("status") != "completed":
+        raise KreaError(f"元の動画が完成していない: {job.get('status')}")
+    width, height = SIZES[args.aspect]
+    # コマの補間は標準で有効になることがある。アニメの動きが変わり、料金も上がるので切る
+    start(path, {"video_url": result_url(job), "target_width": width, "target_height": height, "crop_to_fit": True,
+                 "frame_interpolation": False, "video_output_preset": "h264-high"}, args)
+
+
+def cmd_fetch(args):
+    finish(args.job, args.out, args.wait)
+
+
+def job_path(job_id):
+    return "/jobs/" + urllib.parse.quote(job_id, safe="")
+
+
+def result_url(job):
+    urls = (job.get("result") or {}).get("urls") or []
+    if not urls:
+        raise KreaError("完了したが動画の URL がない")
+    return urls[0]
+
+
+def start(path, body, args):
+    job_id = call("POST", path, json.dumps(body).encode()).get("job_id")
+    if not job_id:
+        raise KreaError("受付 ID が返らなかった。課金された可能性があるので、そのまま再実行しない")
+    print(f"受付: {job_id}（途中で切れたら fetch で受け取る。再生成しない）", flush=True)
+    finish(job_id, args.out, args.wait, path)
+
+
+def finish(job_id, out, wait, source=None):
+    path, deadline = job_path(job_id), time.monotonic() + wait
+    while (job := call("GET", path)).get("status") not in DONE:
+        if time.monotonic() > deadline:
+            raise KreaError(f"{wait}秒で終わらなかった。あとで: krea-video fetch {job_id} --out {out}")
+        time.sleep(float(os.environ.get("KREA_POLL", "10")))
+    if job["status"] != "completed":
+        raise KreaError(f"生成が {job['status']} で終わった: {job.get('error')}")
+    url = result_url(job)
+    target = new_path(out)
+    target.write_bytes(download(url, job_id, out))
+    meta = {"job_id": job_id, **({"model": source.removeprefix("/generate/")} if source else {})}
+    target.with_name(target.name + ".json").write_text(json.dumps(meta, indent=2) + "\n")
+    print(f"保存: {target}")
+
+
+def download(url, job_id, out):
+    """動画の置き場所から受け取る。トークンは付けない。"""
+    parts = urllib.parse.urlsplit(url)
+    trusted = parts.scheme == "https" and (parts.hostname or "").endswith(".krea.ai")
+    if not trusted and not url.startswith(base_url() + "/"):
+        raise KreaError(f"想定外の置き場所なので受け取らない: {parts.hostname}")
+    try:
+        with OPENER.open(urllib.request.Request(url, headers=AGENT), timeout=300) as res:
+            return res.read()
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise KreaError(
+            f"動画はできたが受け取れない: {getattr(e, 'reason', e)}。{parts.hostname} への接続を許可してから: "
+            f"krea-video fetch {job_id} --out {out}") from None
+
+
+def new_path(out):
+    """既存ファイルを上書きしない保存先を返す。"""
+    path = Path(out)
+    path = path if path.suffix == ".mp4" else path.with_name(path.name + ".mp4")
+    stem, n = path.stem, 2
+    while path.exists():
+        path = path.with_name(f"{stem}-{n}.mp4")
+        n += 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def seconds(value):
+    n = int(value)
+    if not 3 <= n <= 45:
+        raise argparse.ArgumentTypeError("3〜45 の整数")
+    return n
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="krea-video", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("check", help="接続とトークンを確かめる（無料）").set_defaults(run=cmd_check)
+
+    p = sub.add_parser("draft", help="480p の下書きを作る")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("prompt", nargs="?")
+    group.add_argument("--prompt-file", help="指示文だけを書いたファイル")
+    p.add_argument("--image", help="最初のコマにする画像")
+    p.add_argument("--end-image", help="最後のコマにする画像")
+    p.add_argument("--ref", action="append", default=[], help="参照画像（9枚まで。指示文では @Image1 のように呼ぶ）")
+    p.add_argument("--aspect", choices=ASPECTS, default="16:9")
+    p.add_argument("--seconds", type=seconds, required=True)
+    p.add_argument("--max-usd", type=float)
+    p.set_defaults(run=cmd_draft)
+
+    f = sub.add_parser("finalize", help="14日以内の下書きを、同じ動画のまま 1080p にする")
+    f.add_argument("job")
+    f.add_argument("--seconds", type=seconds, required=True, help="下書きの尺（見積もり用）")
+    f.add_argument("--max-usd", type=float)
+    f.set_defaults(run=cmd_finalize)
+
+    u = sub.add_parser("upscale", help="480p の下書きを 1080p に拡大する（描き直しはしない）")
+    u.add_argument("job", help="下書きの受付 ID")
+    u.add_argument("--model", choices=UPSCALERS, default="topaz")
+    u.add_argument("--aspect", choices=SIZES, default="16:9", help="下書きと同じ縦横比")
+    u.add_argument("--seconds", type=seconds, required=True, help="下書きの尺（見積もり用）")
+    u.add_argument("--max-usd", type=float)
+    u.set_defaults(run=cmd_upscale)
+
+    g = sub.add_parser("fetch", help="受付済みの動画を受け取る（追加課金なし）")
+    g.add_argument("job")
+    g.set_defaults(run=cmd_fetch)
+
+    for s in (p, f, u, g):
+        s.add_argument("--out", required=True)
+        s.add_argument("--wait", type=int, default=540)
+
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except KreaError as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
