@@ -1,6 +1,6 @@
 {
   "name": "log-kit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "セッションの会話を自分の Cloudflare に記録し、どの端末やクラウドからでも振り返る",
   "author": {
     "name": "Masaki Kubota"

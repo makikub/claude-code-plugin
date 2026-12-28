@@ -248,13 +248,16 @@ def forbidden(event, deny):
 
 WRAPPED = re.compile(r"\s*(?:<(?:wake|relay|coordinator-relay|system-note|system-reminder|task-notification)\b|\[SYSTEM NOTIFICATION)")
 SPOKEN = re.compile(
-    r"<message\b[^>]*\bfrom=\"human\"[^>]*>(.*?)</message>|<cited\b[^>]*\bauthor=\"user\"[^>]*>(.*?)</cited>|<note>(.*?)</note>|<summary>(.*?)</summary>",
+    r"<message\b[^>]*\bfrom=\"human\"[^>]*>(.*?)</message>|<cited\b[^>]*\bauthor=\"user\"[^>]*>(.*?)</cited>|<note>(.*?)</note>",
     re.S,
 )
 
 
 def headline(text):
-    """一覧や検索に使う冒頭。プロジェクトのスレッドでは依頼が XML に包まれて届くので、人の読む部分だけを取り出す。"""
+    """一覧や検索に使う冒頭。プロジェクトのスレッドでは依頼が XML に包まれて届くので、人の読む部分だけを取り出す。
+
+    予定や通知で起きたときは空にする。一覧の題は、最初の返答から付く。
+    """
     if WRAPPED.match(text):
         text = "\n".join(unescape(next(filter(None, m), "")).strip() for m in SPOKEN.findall(text))
     return text.strip()[:PREVIEW]
